@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.10.1] - 2026-12-30
+
+### Fixed
+
+- Refreshing settings after a dictionary import now shows only the current dictionary. Edits no longer go to an outdated copy.
+- The dictionary file picker opens in the active window. Exporting a dictionary cleans up the download link even if the download fails.
+- Closing the audio level meter leaves other recording controls in place. A failed waveform initialization no longer leaves a blank canvas.
+- Language detection and slider labels now use APIs available in your version of Obsidian. The minimum supported desktop version remains 1.8.0.
+
 ## [0.10.0] - 2026-12-30
 
 ### Added
@@ -68,6 +77,7 @@
 
 - Initial release.
 
+[0.10.1]: https://github.com/mssoftjp/obsidian-voice-input/releases/tag/0.10.1
 [0.10.0]: https://github.com/mssoftjp/obsidian-voice-input/releases/tag/0.10.0
 [0.9.5]: https://github.com/mssoftjp/obsidian-voice-input/releases/tag/0.9.5
 [0.9.4]: https://github.com/mssoftjp/obsidian-voice-input/releases/tag/0.9.4
