@@ -11,7 +11,7 @@ export class AudioVisualizer extends Disposable {
     private vadStatus: 'silence' | 'speech' = 'silence';
     private vadThreshold: number = VISUALIZATION_CONSTANTS.DEFAULT_VAD_THRESHOLD;
     private currentLevel: number = 0;
-    private waveformHistory: number[] = []; // 時系列波形データ
+    private waveformHistory: number[] = [];
     private maxHistoryLength: number = VISUALIZATION_CONSTANTS.MAX_HISTORY_LENGTH;
 
     constructor(container: HTMLElement) {
@@ -174,7 +174,7 @@ export class AudioVisualizer extends Disposable {
 
     private clear(): void {
         this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-        this.waveformHistory = []; // 波形履歴もクリア
+        this.waveformHistory = [];
         this.drawEmptyGraph();
     }
 
@@ -195,9 +195,6 @@ export class AudioVisualizer extends Disposable {
         this.ctx.stroke();
     }
 
-    /**
-     * Disposableパターンの実装
-     */
     protected onDispose(): void {
         this.stop();
         if (this.canvas.parentNode) {
@@ -205,10 +202,7 @@ export class AudioVisualizer extends Disposable {
         }
     }
 
-    /**
-     * 互換性のためのdestroyメソッド
-     * @deprecated dispose()を使用してください
-     */
+    /** @deprecated Use dispose() instead. */
     destroy(): void {
         this.dispose();
     }

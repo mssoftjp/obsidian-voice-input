@@ -5,12 +5,12 @@ This project uses the following third-party libraries. Licenses and attributions
 ## Runtime Dependencies
 
 ### @echogarden/fvad-wasm
-- License: MIT
+- License: BSD-3-Clause
 - Version: 0.2.0
 - Purpose: WebAssembly-based Voice Activity Detection (WebRTC VAD)
 - Repository: https://github.com/echogarden-project/fvad-wasm
 
-This package provides a WebAssembly build of the WebRTC Voice Activity Detection (VAD). The original WebRTC VAD implementation is licensed under the BSD 3-Clause license and is attributed below.
+The plugin embeds the package’s WebAssembly binary in `main.js`. The BSD-3-Clause notice below is also shipped in the bundle.
 
 ## Development Dependencies
 
@@ -25,6 +25,7 @@ The following tools are used during development and are typically MIT or Apache-
 ## WebRTC VAD Attribution (BSD 3-Clause)
 
 ```
+============================
 Copyright (c) 2011, The WebRTC project authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without

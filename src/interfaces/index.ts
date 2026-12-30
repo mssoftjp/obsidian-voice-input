@@ -1,5 +1,5 @@
 // Settings
-export type { VoiceInputSettings } from './settings';
+export type { VoiceInputSettings, TranscriptOption } from './settings';
 export { DEFAULT_SETTINGS } from './settings';
 
 // Audio interfaces

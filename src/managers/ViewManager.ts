@@ -1,81 +1,52 @@
-import { App, MarkdownView, WorkspaceLeaf } from 'obsidian';
+import { App, MarkdownView, WorkspaceLeaf, TFile } from 'obsidian';
 import { VIEW_TYPE_VOICE_INPUT } from '../views';
 import { Disposable } from '../interfaces';
 import { Logger } from '../utils';
 import { createServiceLogger } from '../services';
 import { DeferredViewHelper } from '../utils';
 
-/**
- * ビューの管理を専門に行うマネージャークラス
- * プラグインからビュー管理の責任を分離
- */
 export class ViewManager extends Disposable {
     private app: App;
-    private lastActiveMarkdownView: MarkdownView | null = null;
+    private lastFile: TFile | null = null;
+    private lastLeaf = new WeakSet<WorkspaceLeaf>();
     private logger: Logger;
 
     constructor(app: App) {
         super();
         this.app = app;
 
-        // ServiceLocatorからLoggerを取得
         try {
             this.logger = createServiceLogger('ViewManager');
         } catch {
-            // フォールバック: ServiceLocatorが初期化されていない場合
-            // 基本のLoggerインスタンスを作成
             this.logger = Logger.getLogger('ViewManager');
             this.logger.warn('ServiceLocator not initialized, using fallback logger');
         }
     }
 
-    /**
-     * 最後にアクティブだったマークダウンビューを記録
-     */
     recordActiveMarkdownView(): void {
         const currentActiveView = this.app.workspace.getActiveViewOfType(MarkdownView);
-        if (currentActiveView) {
-            this.lastActiveMarkdownView = currentActiveView;
+        if (currentActiveView?.file) {
+            this.lastFile = currentActiveView.file;
+            this.lastLeaf = new WeakSet([currentActiveView.leaf]);
         }
     }
 
-    /**
-     * 最後にアクティブだったマークダウンビューを取得
-     */
-    getLastActiveMarkdownView(): MarkdownView | null {
-        // ビューがまだ有効かチェック
-        if (this.lastActiveMarkdownView && this.lastActiveMarkdownView.leaf) {
-            const leaves = this.app.workspace.getLeavesOfType('markdown');
-            if (leaves.some(leaf => leaf === this.lastActiveMarkdownView?.leaf)) {
-                return this.lastActiveMarkdownView;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Voice Inputビューをアクティブ化
-     */
     async activateVoiceInputView(): Promise<void> {
         const { workspace } = this.app;
 
-        // 現在のマークダウンビューを記録
         this.recordActiveMarkdownView();
 
         let leaf: WorkspaceLeaf | null = null;
         const leaves = workspace.getLeavesOfType(VIEW_TYPE_VOICE_INPUT);
 
         if (leaves.length > 0) {
-            // 既存のビューを使用（最初のもののみ）
             leaf = leaves[0];
-            // 複数のビューがある場合は警告（通常は発生しないはず）
             if (leaves.length > 1) {
                 this.logger.warn('Multiple Voice Input views detected, using the first one', {
                     viewCount: leaves.length
                 });
             }
         } else {
-            // 新しいビューを作成
             const rightLeaf = workspace.getRightLeaf(false);
             if (rightLeaf) {
                 leaf = rightLeaf;
@@ -83,64 +54,45 @@ export class ViewManager extends Disposable {
             }
         }
 
-        // ビューを表示（DeferredViews対応）
         if (leaf) {
             await DeferredViewHelper.safeRevealLeaf(leaf, workspace);
         }
     }
 
-    /**
-     * 適切なマークダウンビューを見つける
-     */
-    findTargetMarkdownView(): MarkdownView | null {
-        // 1. 最後にアクティブだったビューを試す
-        const lastActive = this.getLastActiveMarkdownView();
-        if (lastActive) {
-            return lastActive;
-        }
-
-        // 2. 任意のマークダウンビューを探す
-        const leaves = this.app.workspace.getLeavesOfType('markdown');
-        for (const leaf of leaves) {
-            const view = leaf.view;
-            if (view instanceof MarkdownView) {
-                return view;
-            }
-        }
-
-        // 3. No suitable existing markdown view found
-        return null;
+    // null means no open Markdown note. undefined means the target is ambiguous.
+    findTargetMarkdownView(): MarkdownView | null | undefined {
+        const workspace = this.app.workspace;
+        const current = workspace.getActiveViewOfType(MarkdownView);
+        if (current?.file) return current;
+        const leaves = workspace.getLeavesOfType('markdown');
+        if (!leaves.length) return null;
+        const file = workspace.activeEditor?.file ?? this.lastFile ?? workspace.getActiveFile();
+        if (!file) return undefined;
+        const views = leaves
+            .map(leaf => leaf.view)
+            .filter((view): view is MarkdownView => view instanceof MarkdownView && view.file === file);
+        return views.find(view => view.editor === workspace.activeEditor?.editor)
+            ?? views.find(view => this.lastLeaf.has(view.leaf))
+            ?? (views.length === 1 ? views[0] : undefined);
     }
 
-    /**
-     * すべてのVoice Inputビューをクリーンアップ
-     * Note: According to Obsidian plugin guidelines, we don't detach leaves in onunload
-     * as this is an antipattern. We only clean up references and let Obsidian handle view lifecycle.
-     */
     cleanupVoiceInputViews(): void {
         // Following Obsidian plugin guidelines - we don't detach leaves in cleanup
         // Individual views will handle their own cleanup in their onClose methods
         // This method is kept for consistency but doesn't perform detachment
     }
 
-    /**
-     * Disposableパターンの実装
-     */
     protected onDispose(): void {
         // Clean up references to existing views without detaching them
         // (following Obsidian plugin guidelines - don't detach leaves in onunload)
         this.cleanupVoiceInputViews();
 
-        // 参照をクリア
-        this.lastActiveMarkdownView = null;
+        this.lastFile = null;
 
         this.logger?.info('ViewManager disposed');
     }
 
-    /**
-     * 互換性のためのdestroyメソッド
-     * @deprecated dispose()を使用してください
-     */
+    /** @deprecated Use dispose() instead. */
     destroy(): void {
         this.dispose();
     }

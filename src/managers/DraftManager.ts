@@ -1,196 +1,218 @@
-import type { App } from 'obsidian';
-import { normalizePath, TFile, TFolder } from 'obsidian';
-import { getLogger } from '../utils';
-import type { Logger } from '../utils';
-import { FILE_CONSTANTS } from '../config';
+import type { App, DataAdapter } from 'obsidian';
+import { normalizePath, requireApiVersion } from 'obsidian';
+import { withStorageLock } from '../utils/StorageQueue';
 
-/**
- * Manages draft saving and restoration for Voice Input
- * Ensures consistent behavior across different save scenarios
- */
+type DraftState = 'loading' | 'unavailable' | 'legacy' | 'clearFailed' | 'ready';
+const CLEAR_PENDING = 'voice-input:clear-pending';
+
+// The plugin directory is not indexed by Vault. A single owner serializes
+// edits, completed recordings and explicit clears across view lifetimes.
 export class DraftManager {
-    private static readonly MAX_DRAFT_SIZE = 1024 * 1024; // 1MB
-    private static logger: Logger | null = null;
-    private static lastSaveTime = 0;
-    private static readonly MIN_SAVE_INTERVAL = 1000; // 1秒の最小間隔
+  private readonly path: string;
+  private tail = Promise.resolve();
+  private loadTask?: Promise<void>;
+  private revision = 0;
+  private saved = 0;
+  private timer?: number;
+  private stopped = false;
+  private content = '';
+  private editingVersion = 0;
+  private insertion?: {
+    length: number;
+    separatorLength?: number;
+    version: number;
+    done: Promise<void>;
+    finish: () => void;
+  };
+  get inserting(): boolean { return !!this.insertion; }
+  state: DraftState = 'loading';
+  saveFailed = false;
 
-    /**
-	 * Get the draft file path using the vault's config directory
-	 */
-    private static getDraftFolderPath(app: App): string {
-        const path = `${app.vault.configDir}/plugins/${FILE_CONSTANTS.PLUGIN_ID}`;
-        return normalizePath(path);
+  constructor(
+    private adapter: Pick<DataAdapter, 'exists' | 'read' | 'write' | 'remove'>,
+    directory: string,
+    private migrated: boolean,
+    private markMigrated: () => Promise<void>,
+    private changed: () => void,
+    private local?: Pick<App, 'loadLocalStorage' | 'saveLocalStorage'>
+  ) {
+    this.path = normalizePath(directory + '/draft.txt');
+  }
+
+  private hasPendingClear(): boolean {
+    return requireApiVersion('1.8.7') && this.local?.loadLocalStorage(CLEAR_PENDING) === this.path;
+  }
+
+  private markPendingClear(pending: boolean): void {
+    if (requireApiVersion('1.8.7')) {
+      this.local?.saveLocalStorage(CLEAR_PENDING, pending ? this.path : null);
     }
+  }
 
-    private static getDraftPath(app: App): string {
-        return normalizePath(`${this.getDraftFolderPath(app)}/draft.txt`);
+  private serialize(action: () => Promise<void>): Promise<void> {
+    return withStorageLock(this.adapter, this.path, action);
+  }
+
+  get text(): string { return this.content; }
+  get version(): number { return this.revision; }
+
+  load(): Promise<void> {
+    if (this.loadTask) return this.loadTask;
+    if (this.stopped || this.state === 'ready' || this.state === 'legacy') return Promise.resolve();
+    this.loadTask = this.serialize(() => this.read()).finally(() => { this.loadTask = undefined; });
+    return this.loadTask;
+  }
+
+  private async read(): Promise<void> {
+    this.state = 'loading';
+    try {
+      const previous = await this.adapter.exists(this.path) ? await this.adapter.read(this.path) : '';
+      if (this.stopped) return;
+      this.content = previous;
+      if (previous && this.hasPendingClear()) {
+        // A failed deletion can leave already inserted text on disk. Do not
+        // replay it, or delete a potentially synced edit without confirmation.
+        this.content = '';
+        this.saveFailed = true;
+        this.state = 'clearFailed';
+      } else if (!this.migrated && previous) {
+        this.state = 'legacy';
+      } else {
+        if (!this.migrated) await this.markMigrated();
+        this.migrated = true;
+        this.state = 'ready';
+      }
+    } catch {
+      this.state = 'unavailable';
     }
+    if (!this.stopped) this.changed();
+  }
 
-    private static async ensureDraftFolder(app: App): Promise<void> {
-        const folderPath = this.getDraftFolderPath(app);
-        const abstractFile = app.vault.getAbstractFileByPath(folderPath);
+  resolveLegacy(restore: boolean): Promise<void> {
+    if (this.loadTask) return this.loadTask;
+    if ((this.state !== 'legacy' && this.state !== 'clearFailed') || this.stopped) return Promise.resolve();
+    this.loadTask = this.serialize(() => this.applyDecision(restore)).finally(() => { this.loadTask = undefined; });
+    return this.loadTask;
+  }
 
+  private async applyDecision(restore: boolean): Promise<void> {
+    const retryClear = this.state === 'clearFailed';
+    this.state = 'loading';
+    this.changed();
+    try {
+      if (retryClear) {
+        if (await this.adapter.exists(this.path)) {
+          if (restore) this.content = await this.adapter.read(this.path);
+          else await this.adapter.remove(this.path);
+        }
+        this.markPendingClear(false);
+        this.saveFailed = false;
+      } else if (!restore) {
+        await this.adapter.remove(this.path);
+        this.content = '';
+      }
+      if (this.stopped) return;
+      if (!this.migrated) await this.markMigrated();
+      this.migrated = true;
+      this.state = 'ready';
+    } catch {
+      this.state = 'unavailable';
+    }
+    if (!this.stopped) this.changed();
+  }
+
+  beginInsertion(): boolean {
+    if (this.stopped || this.state !== 'ready' || this.inserting) return false;
+    let finish = (): void => undefined;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    this.insertion = { length: this.content.length, version: this.editingVersion, done, finish };
+    this.changed();
+    return true;
+  }
+
+  finishInsertion(success: boolean): void {
+    const snapshot = this.insertion;
+    this.insertion = undefined;
+    // Only remove a prefix when all subsequent changes came from transcription.
+    if (!snapshot) return;
+    if (success && snapshot.version === this.editingVersion) {
+      this.content = this.content.slice(snapshot.length + (snapshot.separatorLength ?? 0));
+      this.revision++;
+      if (!this.stopped) void this.flush();
+    }
+    snapshot.finish();
+    if (!this.stopped) this.changed();
+  }
+
+  appendTranscript(text: string, lineBreakBetweenRecordings: boolean): void {
+    if (!text) return;
+    const separator = this.content && lineBreakBetweenRecordings ? '\n\n' : '';
+    // Only the first separator belongs to the prefix being inserted into a note.
+    if (this.insertion) this.insertion.separatorLength ??= separator.length;
+    this.update(this.content + separator + text, true);
+  }
+
+  replace(text: string, immediate = false): void {
+    if (text !== this.content) this.editingVersion++;
+    this.update(text, immediate);
+  }
+
+  private update(text: string, immediate: boolean): void {
+    if (this.stopped || this.state !== 'ready') return;
+    if (this.content !== text) {
+      this.content = text;
+      this.revision++;
+      this.changed();
+    }
+    window.clearTimeout(this.timer);
+    if (immediate || !text) void this.flush();
+    else this.timer = window.setTimeout(() => { void this.flush(); }, 500);
+  }
+
+  flush(): Promise<void> {
+    window.clearTimeout(this.timer);
+    if (this.state !== 'ready' || this.saved === this.revision) return this.tail;
+    this.tail = this.serialize(() => this.writeCurrent());
+    return this.tail;
+  }
+
+  private async writeCurrent(): Promise<void> {
+    const target = this.revision;
+    if (this.saved === target) return;
+    const value = this.content;
+    try {
+      if (value) await this.adapter.write(this.path, value);
+      else if (await this.adapter.exists(this.path)) await this.adapter.remove(this.path);
+      if (this.hasPendingClear()) {
+        this.markPendingClear(false);
+      }
+      this.saved = target;
+      this.saveFailed = false;
+    } catch {
+      this.saveFailed = true;
+      if (!value) {
+        // Store only a vault-local marker, never another copy of the draft.
         try {
-            if (abstractFile instanceof TFolder) {
-                return; // already exists and is a folder
-            }
-            if (abstractFile) {
-                this.logger?.warn('Draft path exists but is not a folder', { folderPath });
-                return;
-            }
-
-            await app.vault.createFolder(folderPath);
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            const normalized = message.toLowerCase();
-            if (!normalized.includes('already exists')) {
-                this.logger?.error('Failed to create draft folder', error);
-                throw error;
-            }
+          this.markPendingClear(true);
+        } catch {
+          console.error('Voice Input could not remember a pending draft deletion');
         }
+      }
     }
+    if (!this.stopped) this.changed();
+  }
 
-    /**
-	 * Initialize logger (called once when plugin loads)
-	 */
-    static initLogger(): void {
-        this.logger = getLogger('DraftManager');
+  dispose(): void {
+    this.stopped = true;
+    const pending = this.insertion?.done;
+    if (pending) {
+      window.clearTimeout(this.timer);
+      this.tail = this.serialize(async () => {
+        await pending;
+        await this.writeCurrent();
+      });
+    } else {
+      void this.flush();
     }
-
-    /**
-	 * Save draft text to disk
-	 * @param app - Obsidian app instance
-	 * @param text - Text to save
-	 * @param source - Where the save was triggered from (for logging)
-	 * @returns true if saved successfully
-	 */
-    static async saveDraft(app: App, text: string, source: string): Promise<boolean> {
-        // Skip if text is empty
-        if (!text?.trim()) {
-            return false;
-        }
-
-        // Prevent too frequent saves (except for critical saves)
-        const now = Date.now();
-        const criticalSources = ['plugin-unload', 'view-close'];
-        if (!criticalSources.includes(source)) {
-            if (now - this.lastSaveTime < this.MIN_SAVE_INTERVAL) {
-                this.logger?.debug('Draft save skipped (too frequent)', { source, timeSinceLastSave: now - this.lastSaveTime });
-                return false;
-            }
-        }
-        this.lastSaveTime = now;
-
-        try {
-            // Truncate if too large
-            const textToSave = text.length > this.MAX_DRAFT_SIZE
-                ? text.substring(0, this.MAX_DRAFT_SIZE)
-                : text;
-
-            const draftPath = this.getDraftPath(app);
-            await this.ensureDraftFolder(app);
-
-            let saved = false;
-
-            const writeWithVault = async (file: TFile): Promise<boolean> => {
-                try {
-                    await app.vault.process(file, () => textToSave);
-                    return true;
-                } catch (processError) {
-                    this.logger?.warn('Vault.process failed for draft', processError);
-                }
-
-                try {
-                    await app.vault.modify(file, textToSave);
-                    return true;
-                } catch (modifyError) {
-                    this.logger?.warn('Vault.modify failed for draft', modifyError);
-                }
-                return false;
-            };
-
-            const existingFile = app.vault.getFileByPath(draftPath);
-            if (existingFile instanceof TFile) {
-                saved = await writeWithVault(existingFile);
-            } else {
-                try {
-                    await app.vault.create(draftPath, textToSave);
-                    const created = app.vault.getFileByPath(draftPath);
-                    if (created instanceof TFile) {
-                        saved = await writeWithVault(created);
-                    } else {
-                        saved = true; // created but not immediately resolvable; treat as success
-                    }
-                } catch (error) {
-                    const message = error instanceof Error ? error.message : String(error);
-                    const normalized = message.toLowerCase();
-                    if (normalized.includes('already exists')) {
-                        const file = app.vault.getFileByPath(draftPath);
-                        if (file instanceof TFile) {
-                            saved = await writeWithVault(file);
-                        } else {
-                            saved = true;
-                        }
-                    } else {
-                        this.logger?.warn('Vault.create failed for draft', error);
-                    }
-                }
-            }
-
-            if (!saved) {
-                this.logger?.error('Failed to save draft via Vault API');
-                return false;
-            }
-
-            this.logger?.info('Draft saved successfully', {
-                source,
-                textLength: textToSave.length,
-                truncated: text.length > this.MAX_DRAFT_SIZE
-            });
-            return true;
-        } catch (error) {
-            this.logger?.error('Failed to save draft', error);
-            return false;
-        }
-    }
-
-    /**
-	 * Load draft text from disk
-	 * @param app - Obsidian app instance
-	 * @returns Draft text or null if not found/error
-	 */
-    static async loadDraft(app: App): Promise<string | null> {
-        try {
-            const draftPath = this.getDraftPath(app);
-            const draftFile = app.vault.getFileByPath(draftPath);
-            if (draftFile instanceof TFile) {
-                const text = await app.vault.read(draftFile);
-                this.logger?.info('Draft loaded successfully', { textLength: text?.length });
-                return text;
-            }
-
-            return null;
-        } catch (error) {
-            this.logger?.error('Failed to load draft', error);
-            return null;
-        }
-    }
-
-    /**
-	 * Clear draft file
-	 * @param app - Obsidian app instance
-	 */
-    static async clearDraft(app: App): Promise<void> {
-        try {
-            const draftPath = this.getDraftPath(app);
-            const draftFile = app.vault.getFileByPath(draftPath);
-            if (draftFile) {
-                await app.fileManager.trashFile(draftFile);
-                this.logger?.info('Draft cleared successfully via file manager');
-                return;
-            }
-        } catch (error) {
-            this.logger?.error('Failed to clear draft', error);
-        }
-    }
+  }
 }

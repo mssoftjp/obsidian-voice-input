@@ -12,8 +12,14 @@ declare module '@echogarden/fvad-wasm' {
 
     type FvadWasmModuleFactory = (options?: {
         wasmBinary?: Uint8Array;
+        locateFile?: (name: string) => string;
     }) => Promise<FvadWasmModule>;
 
     const createFvadModule: FvadWasmModuleFactory;
     export default createFvadModule;
+}
+
+declare module '@echogarden/fvad-wasm/fvad.wasm' {
+    const bytes: Uint8Array;
+    export default bytes;
 }

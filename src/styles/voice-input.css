@@ -1,20 +1,70 @@
 .voice-input-view {
+	overflow-y: auto;
 	padding: 16px;
 	height: 100%;
 	display: flex;
 	flex-direction: column;
 }
 
-.voice-input-title {
+.voice-input-title-bar {
+	container-type: inline-size;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 12px;
 	margin-bottom: 16px;
 }
 
-/* Title bar with settings button */
-.voice-input-title-bar {
+.voice-input-title {
+	margin: 0;
+}
+
+.voice-input-title-controls {
+	display: flex;
+	flex: 0 1 auto;
+	align-items: center;
+	gap: 10px;
+	margin-inline-start: auto;
+	min-width: 0;
+	max-width: 100%;
+}
+
+.voice-input-quick-toggle {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	margin-bottom: 16px;
+	min-width: 0;
+	gap: 5px;
+}
+
+.voice-input-toggle-label {
+	min-width: 0;
+	font-size: var(--font-ui-small);
+	text-align: end;
+	word-break: keep-all;
+	overflow-wrap: break-word;
+}
+
+.voice-input-quick-toggle .checkbox-container,
+.voice-input-settings-button {
+	flex-shrink: 0;
+}
+
+@container (max-width: 320px) {
+	.voice-input-title-controls {
+		gap: 6px;
+		align-items: end;
+	}
+
+	.voice-input-quick-toggle {
+		flex-direction: column;
+		min-width: var(--toggle-width, 44px);
+		gap: 3px;
+	}
+
+	.voice-input-toggle-label {
+		max-width: 100%;
+		text-align: center;
+	}
 }
 
 .voice-input-settings-button {
@@ -44,7 +94,6 @@
 	position: relative;
 }
 
-/* ステータス表示エリア */
 .voice-input-status-container {
 	margin-bottom: 16px;
 	text-align: center;
@@ -94,6 +143,7 @@
 }
 
 .voice-input-record-button {
+	touch-action: none;
 	width: 100%;
 	padding: 32px 20px;
 	font-size: 20px;
@@ -132,7 +182,6 @@
 .voice-input-cancel-button-full:hover {
     background: var(--background-modifier-hover);
 }
-
 
 .voice-input-record-button:hover {
 	background: var(--interactive-accent-hover);
@@ -228,7 +277,6 @@
 	vertical-align: middle;
 }
 
-
 .voice-input-setting-error {
 	color: var(--text-error);
 }
@@ -242,30 +290,14 @@
 	font-size: 14px;
 }
 
-.voice-input-settings-panel .setting-item-description {
-	padding: 8px 0;
-	font-size: 13px;
-	color: var(--text-muted);
-	margin-bottom: 16px;
-}
-
-/* Settings panel in right pane */
-.voice-input-settings-panel {
-	margin-bottom: 16px;
-	border-bottom: 1px solid var(--background-modifier-border);
-	padding-bottom: 16px;
-}
-
-.voice-input-inline-setting {
-	padding: 8px 0;
-}
-
-.voice-input-inline-setting:last-child {
-	padding-bottom: 0;
-}
-
 /* Dictionary Table Styles */
+.voice-input-dictionary-setting {
+    flex-wrap: wrap;
+}
+
 .voice-input-dictionary-table-container {
+    flex-basis: 100%;
+    min-width: 0;
     margin: 1em 0;
 }
 
@@ -452,4 +484,22 @@
 .voice-input-textarea-wide {
     width: 100%;
     min-height: 100px;
+}
+
+.voice-input-recovery {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-block: 8px;
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	overflow-wrap: anywhere;
+}
+
+.voice-input-recovery:empty {
+	display: none;
+}
+
+.voice-input-recovery > div {
+	width: 100%;
 }
