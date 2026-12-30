@@ -18,15 +18,19 @@ jest.mock('../src/services', () => ({
 
 // Simulate Obsidian's helpers in a separate document, as in a pop-out window.
 const popup = document.implementation.createHTMLDocument();
-Object.assign(globalThis, { activeDocument: popup });
+function makeElement(doc: Document, tag: string, info: DomElementInfo = {}) {
+  const el = doc.createElement(tag);
+  if (typeof info.cls === 'string') el.className = info.cls;
+  if (info.type) el.setAttribute('type', info.type);
+  if (info.value !== undefined) el.setAttribute('value', info.value);
+  for (const [key, value] of Object.entries(info.attr ?? {})) el.setAttribute(key, String(value));
+  return el;
+}
+
+Object.assign(globalThis, { activeDocument: popup, createEl: makeElement.bind(null, document) });
 Object.assign(Node.prototype, {
-  createEl(this: Node, tag: string, info: DomElementInfo = {}) {
-    const el = (this.ownerDocument ?? document).createElement(tag);
-    if (typeof info.cls === 'string') el.className = info.cls;
-    if (info.type) el.setAttribute('type', info.type);
-    if (info.value !== undefined) el.setAttribute('value', info.value);
-    for (const [key, value] of Object.entries(info.attr ?? {})) el.setAttribute(key, String(value));
-    return this.appendChild(el);
+  createEl(this: Node, tag: string, info?: DomElementInfo) {
+    return this.appendChild(makeElement(this.ownerDocument ?? document, tag, info));
   },
   createDiv(this: Node, cls: string) { return this.createEl('div', { cls }); },
   empty(this: HTMLElement) { this.replaceChildren(); },

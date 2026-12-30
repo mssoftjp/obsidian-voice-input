@@ -607,9 +607,10 @@ export class VoiceInputSettingTab extends PluginSettingTab {
 	 * Import dictionary from JSON
 	 */
     private importDictionary() {
-        const input = activeDocument.createDocumentFragment().createEl('input', {
+        // Keep the detached picker in the window that opened the settings.
+        const input = activeDocument.adoptNode(createEl('input', {
             type: 'file', attr: { accept: '.json' }
-        });
+        }));
 
         input.onchange = () => {
             this.runAsync(async () => {
