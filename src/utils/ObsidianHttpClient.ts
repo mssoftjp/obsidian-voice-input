@@ -1,14 +1,14 @@
 import { requestUrl } from 'obsidian';
 
-/**
- * Obsidian環境でのHTTPクライアント
- *
- * CLAUDE.mdの哲学に従った設計:
- * - CORS制限を回避するObsidian APIを使用
- * - 共通のエラーハンドリング
- * - 型安全性の確保
- */
 export class ObsidianHttpClient {
+    private static readJson(response: { json: unknown }): unknown {
+        try {
+            return response.json;
+        } catch {
+            return undefined;
+        }
+    }
+
     /**
      * Low-level request helper returning status and parsed body
      */
@@ -20,7 +20,7 @@ export class ObsidianHttpClient {
     }): Promise<{ status: number; json: unknown; text: string }> {
         const { url, method = 'GET', headers = {}, body } = opts;
         const res = await requestUrl({ url, method, headers, body, throw: false });
-        const jsonBody: unknown = res.json;
+        const jsonBody: unknown = this.readJson(res);
         return { status: res.status, json: jsonBody, text: res.text };
     }
 
@@ -30,9 +30,6 @@ export class ObsidianHttpClient {
     static async getJson(url: string, headers: Record<string, string> = {}) {
         return this.request({ url, method: 'GET', headers });
     }
-    /**
-     * JSONデータをPOSTリクエスト
-     */
     static async postJson(url: string, data: unknown, headers: Record<string, string> = {}) {
         const res = await requestUrl({
             url,
@@ -44,17 +41,16 @@ export class ObsidianHttpClient {
             body: JSON.stringify(data),
             throw: false
         });
-        const jsonBody: unknown = res.json;
+        const jsonBody: unknown = this.readJson(res);
         return { status: res.status, json: jsonBody };
     }
 
-    /**
-     * FormDataをmultipart/form-dataとしてPOST
-     */
-    static async postFormData(url: string, formData: FormData, headers: Record<string, string> = {}) {
+    static async postFormData(url: string, formData: FormData, headers: Record<string, string> = {}, signal?: AbortSignal, beforeUpload?: () => void) {
         const boundary = `----ObsidianFormBoundary${Math.random().toString(16).slice(2)}`;
         const body = await this.formDataToArrayBuffer(formData, boundary);
 
+        if (signal?.aborted) throw new Error("Upload cancelled");
+        beforeUpload?.();
         const response = await requestUrl({
             url,
             method: 'POST',
@@ -65,20 +61,15 @@ export class ObsidianHttpClient {
             body,
             throw: false
         });
-        const jsonBody: unknown = response.json;
+        const jsonBody: unknown = this.readJson(response);
         return { status: response.status, json: jsonBody };
     }
 
-    /**
-     * FormDataをArrayBufferに変換
-     */
     private static async formDataToArrayBuffer(formData: FormData, boundary: string): Promise<ArrayBuffer> {
         const textEncoder = new TextEncoder();
         const parts: Uint8Array[] = [];
 
-        // FormDataのエントリーを配列に変換（TypeScript互換性のため）
         const entries: Array<[string, FormDataEntryValue]> = [];
-        // FormData.prototype.entries() の代替実装
         formData.forEach((value, key) => {
             entries.push([key, value]);
         });
@@ -105,7 +96,6 @@ export class ObsidianHttpClient {
 
         parts.push(textEncoder.encode(`--${boundary}--\r\n`));
 
-        // すべてのパートを結合
         const totalLength = parts.reduce((sum, part) => sum + part.length, 0);
         const result = new Uint8Array(totalLength);
         let offset = 0;

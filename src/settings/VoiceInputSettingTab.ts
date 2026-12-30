@@ -2,41 +2,26 @@ import {
     App,
     PluginSettingTab,
     Setting,
+    type SliderComponent,
     Notice,
-    Platform
+    requireApiVersion
 } from 'obsidian';
 import VoiceInputPlugin from '../plugin';
 import { DEFAULT_SETTINGS } from '../interfaces';
-import type { VoiceInputSettings } from '../interfaces';
-import { DICTIONARY_CONSTANTS, UI_CONSTANTS } from '../config';
+import { DICTIONARY_CONSTANTS, UI_CONSTANTS, VAD_CONSTANTS, isSilenceDuration } from '../config';
 import { CorrectionEntry } from '../interfaces';
 import { SecurityUtils } from '../security';
 import { getI18n, createServiceLogger } from '../services';
-import type { I18nService, Locale } from '../interfaces';
+import type { TranscriptOption, I18nService, Locale } from '../interfaces';
 import { SUPPORTED_LOCALES } from '../interfaces';
-import { VIEW_TYPE_VOICE_INPUT } from '../views';
-import { Logger, hasLocalVadAssets, getLocalVadInstructionsPath, getLocalVadAssetPath } from '../utils';
+import { Logger } from '../utils';
 import { patternsToString, stringToPatterns, migrateCorrectionEntries } from '../utils';
-import { DeferredViewHelper } from '../utils';
 
-type TranscriptionModelOption = VoiceInputSettings['transcriptionModel'];
-type VadModeOption = VoiceInputSettings['vadMode'];
-
-const isTranscriptionModel = (value: string): value is TranscriptionModelOption =>
-    value === 'gpt-4o-transcribe' || value === 'gpt-4o-mini-transcribe';
-
-const isVadMode = (value: string): value is VadModeOption =>
-    value === 'server' || value === 'local' || value === 'disabled';
-
-const toArrayBuffer = (view: Uint8Array): ArrayBuffer => {
-    const { buffer, byteOffset, byteLength } = view;
-    if (buffer instanceof ArrayBuffer) {
-        return byteOffset === 0 && byteLength === buffer.byteLength
-            ? buffer
-            : buffer.slice(byteOffset, byteOffset + byteLength);
-    }
-    const clone = Uint8Array.from(view);
-    return clone.buffer instanceof ArrayBuffer ? clone.buffer : new ArrayBuffer(0);
+type SettingsRow = {
+    name: string;
+    desc?: string;
+    visible?: () => boolean;
+    render: (setting: Setting) => void | (() => void);
 };
 
 interface DictionaryExportData {
@@ -49,6 +34,9 @@ export class VoiceInputSettingTab extends PluginSettingTab {
     plugin: VoiceInputPlugin;
     private i18n: I18nService;
     private logger: Logger;
+    private testTimer?: number;
+    private pendingDelay?: { ms: number };
+    private readonly vadControls = new Set<() => void>();
     private blurHandler: (() => void) | null = null;
     private apiKeyInput: HTMLInputElement | null = null;
 
@@ -59,142 +47,195 @@ export class VoiceInputSettingTab extends PluginSettingTab {
         this.logger = createServiceLogger('VoiceInputSettingTab');
     }
 
+    // The same rows drive legacy rendering and the searchable settings UI on 1.13+.
+    getSettingDefinitions(): SettingsRow[] {
+        const t: I18nService['t'] = (key, params) => this.i18n.t(key, params);
+        return [
+            {
+                name: t('ui.settings.pluginLanguage'), desc: t('ui.settings.pluginLanguageDesc'),
+                render: setting => this.renderLanguage(setting)
+            },
+            {
+                name: t('ui.settings.languageLinking'), desc: t('ui.settings.languageLinkingDesc'),
+                render: setting => this.renderLinking(setting)
+            },
+            {
+                name: t('ui.settings.advancedTranscriptionLanguage'),
+                desc: t('ui.settings.advancedTranscriptionLanguageDesc'),
+                visible: () => this.plugin.settings.advanced?.languageLinkingEnabled === false,
+                render: setting => this.renderTranscriptionLanguage(setting)
+            },
+            {
+                name: t('ui.settings.apiKey'), desc: t('ui.settings.apiKeyDesc'),
+                render: setting => this.renderKey(setting)
+            },
+            {
+                name: t('ui.settings.lineBreak'), desc: t('ui.settings.lineBreakDesc'),
+                render: setting => this.renderTranscriptOption(setting, 'lineBreakBetweenRecordings')
+            },
+            {
+                name: t('ui.settings.vadMode'),
+                desc: t('ui.settings.vadModeDesc', {
+                    max: VAD_CONSTANTS.SILENCE_MAX_MS / 1000, step: VAD_CONSTANTS.SILENCE_STEP_MS / 1000
+                }),
+                render: setting => this.renderAutoStop(setting)
+            },
+            {
+                name: t('ui.settings.maxRecordingDuration'),
+                desc: t('ui.settings.maxRecordingDurationDesc', {
+                    min: UI_CONSTANTS.RECORDING_SECONDS_MIN, max: Math.floor(UI_CONSTANTS.RECORDING_SECONDS_MAX / 60)
+                }),
+                render: setting => this.renderDuration(setting)
+            },
+            {
+                name: t('ui.settings.dictionaryCorrection'), desc: t('ui.settings.dictionaryCorrectionDesc'),
+                render: setting => this.renderTranscriptOption(setting, 'enableTranscriptionCorrection')
+            },
+            {
+                name: t('ui.settings.customDictionary'), desc: t('ui.settings.customDictionaryDesc'),
+                render: setting => this.renderDictionary(setting)
+            },
+            {
+                name: t('ui.settings.dictionaryImportExport'), desc: t('ui.settings.dictionaryImportExportDesc'),
+                render: setting => this.renderImportExport(setting)
+            }
+        ];
+    }
+
     display(): void {
-        const { containerEl } = this;
-        containerEl.empty();
-
-        // Plugin Language Setting
-        new Setting(containerEl)
-            .setName(this.i18n.t('ui.settings.pluginLanguage'))
-            .setDesc(this.i18n.t('ui.settings.pluginLanguageDesc'))
-            .addDropdown(dropdown => dropdown
-                .addOptions(Object.fromEntries(
-                    SUPPORTED_LOCALES.map(locale => [
-                        locale,
-                        locale === 'ja' ? 'Japanese' :
-                            locale === 'en' ? 'English' :
-                                locale === 'zh' ? 'Chinese' :
-                                    locale === 'ko' ? 'Korean' : locale
-                    ])
-                ))
-                .setValue(this.plugin.settings.pluginLanguage)
-                .onChange((value: Locale) => {
-                    this.runAsync(async () => {
-                        const transcriptionLocale: VoiceInputSettings['transcriptionLanguage'] = value;
-                        this.plugin.settings.pluginLanguage = value;
-
-                        // Keep transcription language synchronized while linking remains enabled
-                        if (this.plugin.settings.advanced?.languageLinkingEnabled !== false) {
-                            this.plugin.settings.transcriptionLanguage = transcriptionLocale;
-                            if (!this.plugin.settings.advanced) {
-                                this.plugin.settings.advanced = {
-                                    languageLinkingEnabled: true,
-                                    transcriptionLanguage: transcriptionLocale
-                                };
-                            } else {
-                                this.plugin.settings.advanced.transcriptionLanguage = transcriptionLocale;
-                            }
-                        }
-
-                        await this.plugin.saveSettings();
-                        this.i18n.setLocale(value);
-
-                        // Refresh all open Voice Input views to show new language
-                        const refreshPromises = this.app.workspace.getLeavesOfType(VIEW_TYPE_VOICE_INPUT).map(async leaf => {
-                            const view = await DeferredViewHelper.safeGetVoiceInputView(leaf);
-                            if (view) {
-                                view.refreshUI();
-                            }
-                        });
-                        await Promise.all(refreshPromises);
-
-                        // Refresh the settings tab to show new language
-                        this.display();
-                    }, 'Failed to update plugin language');
-                }));
-
-        // Advanced Language Settings
-        new Setting(containerEl)
-            .setName(this.i18n.t('ui.settings.languageLinking'))
-            .setDesc(this.i18n.t('ui.settings.languageLinkingDesc'))
-            .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.advanced?.languageLinkingEnabled !== false)
-                .onChange((value) => {
-                    this.runAsync(async () => {
-                        // Initialize advanced object if it doesn't exist
-                        if (!this.plugin.settings.advanced) {
-                            this.plugin.settings.advanced = {
-                                languageLinkingEnabled: value,
-                                transcriptionLanguage: this.plugin.getResolvedLanguage()
-                            };
-                        } else {
-                            this.plugin.settings.advanced.languageLinkingEnabled = value;
-                        }
-                        await this.plugin.saveSettings();
-                        // Refresh the UI to show/hide the advanced transcription language setting
-                        this.display();
-                    }, 'Failed to toggle language linking');
-                }));
-
-        // Advanced Transcription Language Setting (only shown when linking is disabled)
-        if (this.plugin.settings.advanced?.languageLinkingEnabled === false) {
-            new Setting(containerEl)
-                .setName(this.i18n.t('ui.settings.advancedTranscriptionLanguage'))
-                .setDesc(this.i18n.t('ui.settings.advancedTranscriptionLanguageDesc'))
-                .addDropdown(dropdown => dropdown
-                    .addOption('ja', this.i18n.t('ui.options.languageJa'))
-                    .addOption('en', this.i18n.t('ui.options.languageEn'))
-                    .addOption('zh', this.i18n.t('ui.options.languageZh'))
-                    .addOption('ko', this.i18n.t('ui.options.languageKo'))
-                    .setValue(this.plugin.settings.advanced.transcriptionLanguage ?? this.plugin.getResolvedLanguage())
-                    .onChange((value: 'ja' | 'en' | 'zh' | 'ko') => {
-                        this.runAsync(async () => {
-                            if (!this.plugin.settings.advanced) {
-                                this.plugin.settings.advanced = {
-                                    languageLinkingEnabled: false,
-                                    transcriptionLanguage: value
-                                };
-                            } else {
-                                this.plugin.settings.advanced.transcriptionLanguage = value;
-                            }
-                            await this.plugin.saveSettings();
-                        }, 'Failed to update advanced transcription language');
-                    }));
+        this.hide();
+        this.containerEl.empty();
+        for (const row of this.getSettingDefinitions()) {
+            if (row.visible && !row.visible()) continue;
+            const setting = new Setting(this.containerEl).setName(row.name);
+            if (row.desc) setting.setDesc(row.desc);
+            row.render(setting);
         }
+    }
 
-        // OpenAI API Key
-        const apiKeySetting = new Setting(containerEl)
-            .setName(this.i18n.t('ui.settings.apiKey'))
-            .setDesc(this.i18n.t('ui.settings.apiKeyDesc'));
+    private refreshSettings(): void {
+        if (requireApiVersion('1.13.0')) this.update();
+        else this.display();
+    }
 
+    private renderLanguage(setting: Setting): void {
+        setting.addDropdown(dropdown => dropdown
+            .addOptions(Object.fromEntries(
+                SUPPORTED_LOCALES.map(locale => [
+                    locale,
+                    locale === 'ja' ? 'Japanese' :
+                        locale === 'en' ? 'English' :
+                            locale === 'zh' ? 'Chinese' :
+                                locale === 'ko' ? 'Korean' : locale
+                ])
+            ))
+            .setValue(this.plugin.settings.pluginLanguage)
+            .onChange((value: Locale) => {
+                this.runAsync(async () => {
+                    this.plugin.settings.pluginLanguage = value;
+                    this.i18n.setLocale(value);
+                    await this.plugin.saveSettings();
+                    this.refreshSettings();
+                }, 'Failed to update plugin language');
+            }));
+    }
+
+    private renderLinking(setting: Setting): void {
+        setting.addToggle(toggle => toggle
+            .setValue(this.plugin.settings.advanced?.languageLinkingEnabled !== false)
+            .onChange((value) => {
+                this.runAsync(async () => {
+                    // Initialize advanced object if it doesn't exist
+                    if (!this.plugin.settings.advanced) {
+                        this.plugin.settings.advanced = {
+                            languageLinkingEnabled: value,
+                            transcriptionLanguage: this.plugin.getResolvedLanguage()
+                        };
+                    } else {
+                        this.plugin.settings.advanced.languageLinkingEnabled = value;
+                    }
+                    await this.plugin.saveSettings();
+                    // Refresh the UI to show/hide the advanced transcription language setting
+                    this.refreshSettings();
+                }, 'Failed to toggle language linking');
+            }));
+    }
+
+    private renderTranscriptionLanguage(setting: Setting): void {
+        setting.addDropdown(dropdown => dropdown
+            .addOption('ja', this.i18n.t('ui.options.languageJa'))
+            .addOption('en', this.i18n.t('ui.options.languageEn'))
+            .addOption('zh', this.i18n.t('ui.options.languageZh'))
+            .addOption('ko', this.i18n.t('ui.options.languageKo'))
+            .setValue(this.plugin.settings.advanced?.transcriptionLanguage ?? this.plugin.getResolvedLanguage())
+            .onChange((value: 'ja' | 'en' | 'zh' | 'ko') => {
+                this.runAsync(async () => {
+                    if (!this.plugin.settings.advanced) {
+                        this.plugin.settings.advanced = {
+                            languageLinkingEnabled: false,
+                            transcriptionLanguage: value
+                        };
+                    } else {
+                        this.plugin.settings.advanced.transcriptionLanguage = value;
+                    }
+                    await this.plugin.saveSettings();
+                }, 'Failed to update advanced transcription language');
+            }));
+    }
+
+    private renderKey(apiKeySetting: Setting): () => void {
+        const updateKeyDescription = (): void => {
+            apiKeySetting.setDesc(this.i18n.t(this.plugin.lockedKey ? 'session.lockedKey'
+                : this.plugin.sessionKey ? 'session.temporaryKey' : 'ui.settings.apiKeyDesc'));
+        };
+        updateKeyDescription();
         apiKeySetting.addText(text => {
-            // Retrieve stored API key (now stored in plain text internally)
-            const decryptedApiKey = this.plugin.settings.openaiApiKey;
-
-            const textComponent = text
-                .setPlaceholder(this.i18n.t('ui.placeholders.apiKey'))
-                .setValue(decryptedApiKey ? SecurityUtils.maskAPIKey(decryptedApiKey) : '')
-                .onChange((value) => {
-                    this.handleApiKeyInputChange(value, apiKeySetting);
-                });
-
-            // Store input element reference
-            this.apiKeyInput = textComponent.inputEl;
-
-            // Create blur handler to mask the API key display in the input field when focus is lost,
-            // while preserving the actual stored value. This avoids exposing the key in the UI but does not modify the stored key.
+            const input = text.inputEl;
+            input.type = 'password';
+            input.autocomplete = 'off';
+            this.apiKeyInput = input;
+            const mask = (): string => SecurityUtils.maskAPIKey(this.plugin.settings.openaiApiKey);
+            text.setPlaceholder(this.i18n.t('ui.placeholders.apiKey')).setValue(mask());
             this.blurHandler = () => {
-                const decryptedApiKey = this.plugin.settings.openaiApiKey;
-                if (decryptedApiKey) {
-                    textComponent.setValue(SecurityUtils.maskAPIKey(decryptedApiKey));
+                const value = input.value.trim();
+                if (value === mask()) return;
+                if (!value) {
+                    text.setValue(mask());
+                    return;
                 }
+                if (value && !SecurityUtils.validateOpenAIAPIKey(value)) {
+                    new Notice(this.i18n.t('error.api.invalidKeyDetail'));
+                    text.setValue(mask());
+                    return;
+                }
+                this.runAsync(async () => {
+                    try {
+                        await this.plugin.changeApiKey(value);
+                    } catch {
+                        if (input.value.includes('*')) text.setValue(mask());
+                        new Notice(this.i18n.t('session.keySaveFailed'));
+                    }
+                    updateKeyDescription();
+                }, 'Failed to save API key');
+                text.setValue(mask());
             };
-
-            // Add blur event listener only - no focus handler for security
-            this.apiKeyInput.addEventListener('blur', this.blurHandler);
-
-            return textComponent;
+            input.addEventListener('blur', this.blurHandler);
         })
+            .addExtraButton(button => button.setIcon('trash-2')
+                .setTooltip(this.i18n.t('session.removeKey'))
+                .onClick(() => {
+                    this.runAsync(async () => {
+                        try {
+                            await this.plugin.changeApiKey('');
+                        } catch {
+                            new Notice(this.i18n.t('session.keySaveFailed'));
+                        }
+                        if (this.apiKeyInput) {
+                            this.apiKeyInput.value = SecurityUtils.maskAPIKey(this.plugin.settings.openaiApiKey);
+                        }
+                        updateKeyDescription();
+                    }, 'Failed to clear API key');
+                }))
             .addButton(button => button
                 .setButtonText(this.i18n.t('ui.buttons.connectionTest'))
                 .onClick(() => {
@@ -209,15 +250,21 @@ export class VoiceInputSettingTab extends PluginSettingTab {
                         button.setDisabled(true);
 
                         try {
+                            const version = this.plugin.keyVersion;
                             const result = await SecurityUtils.testOpenAIAPIKey(decryptedApiKey);
+                            if (!button.buttonEl.isConnected) return;
+                            if (version !== this.plugin.keyVersion) {
+                                button.setButtonText(this.i18n.t('ui.buttons.connectionTest'));
+                                button.setDisabled(false);
+                                return;
+                            }
 
                             if (result.valid) {
                                 new Notice(this.i18n.t('notification.success.apiKeyValid'));
                                 button.setButtonText(this.i18n.t('ui.buttons.testSuccess'));
                                 button.setCta();
 
-                                // 3秒後に元に戻す
-                                window.setTimeout(() => {
+                                this.testTimer = window.setTimeout(() => {
                                     button.setButtonText(this.i18n.t('ui.buttons.connectionTest'));
                                     button.removeCta();
                                     button.setDisabled(false);
@@ -226,8 +273,7 @@ export class VoiceInputSettingTab extends PluginSettingTab {
                                 new Notice(`${result.error || this.i18n.t('notification.error.apiKeyInvalid')}`);
                                 button.setButtonText(this.i18n.t('ui.buttons.testFailed'));
 
-                                // 3秒後に元に戻す
-                                window.setTimeout(() => {
+                                this.testTimer = window.setTimeout(() => {
                                     button.setButtonText(this.i18n.t('ui.buttons.connectionTest'));
                                     button.setDisabled(false);
                                 }, 3000);
@@ -240,219 +286,46 @@ export class VoiceInputSettingTab extends PluginSettingTab {
                         }
                     }, 'Failed to test API key');
                 }));
-
-        // Transcription Model
-        new Setting(containerEl)
-            .setName(this.i18n.t('ui.settings.transcriptionModel'))
-            .setDesc(this.i18n.t('ui.settings.transcriptionModelDesc'))
-            .addDropdown(dropdown => dropdown
-                .addOption('gpt-4o-transcribe', this.i18n.t('ui.options.modelFull'))
-                .addOption('gpt-4o-mini-transcribe', this.i18n.t('ui.options.modelMini'))
-                .setValue(this.plugin.settings.transcriptionModel)
-                .onChange((value) => {
-                    this.runAsync(async () => {
-                        if (!isTranscriptionModel(value)) {
-                            this.logger.warn(`Unknown transcription model: ${value}`);
-                            return;
-                        }
-                        this.plugin.settings.transcriptionModel = value;
-                        await this.plugin.saveSettings();
-                    }, 'Failed to update transcription model in settings');
-                }));
-
-        const FVAD_DOWNLOAD_URL = 'https://github.com/echogarden-project/fvad-wasm';
-        const wasmFileName = 'fvad.wasm';
-        const vadInstructionsPath = getLocalVadInstructionsPath(this.app);
-        const initialVadMode = this.plugin.settings.vadMode ?? 'disabled';
-        const vadModeSetting = new Setting(containerEl)
-            .setName(this.i18n.t('ui.settings.vadMode'))
-            .addDropdown(dropdown => {
-                dropdown
-                    .addOption('disabled', this.i18n.t('ui.options.vadDisabled'))
-                    .addOption('server', this.i18n.t('ui.options.vadServer'))
-                    .addOption('local', this.i18n.t('ui.options.vadLocal'))
-                    .setValue(initialVadMode)
-                    .onChange((value) => {
-                        this.runAsync(async () => {
-                            if (!isVadMode(value)) {
-                                this.logger.warn(`Unknown VAD mode: ${value}`);
-                                return;
-                            }
-                            this.plugin.settings.vadMode = value;
-                            await this.plugin.saveSettings();
-                            const hasLocal = await refreshVadUI(value);
-                            if (value === 'local' && !hasLocal) {
-                                new Notice(this.i18n.t('notification.warning.localVadMissing', { path: vadInstructionsPath }));
-                            }
-                        }, 'Failed to update VAD mode');
-                    });
-            });
-
-        const infoEl = vadModeSetting.settingEl.querySelector('.setting-item-info');
-        let helperContainer: HTMLDivElement | null = null;
-        let helperNote: HTMLDivElement | null = null;
-        let helperButton: HTMLButtonElement | null = null;
-
-        if (infoEl instanceof HTMLElement) {
-            helperContainer = infoEl.createDiv({ cls: 'voice-input-vad-helper' });
-            helperNote = helperContainer.createDiv({ cls: 'setting-item-description' });
-            const buttonElement = helperContainer.createEl('button', { text: this.i18n.t('ui.settings.vadModeInstallButton') });
-
-            if (buttonElement.instanceOf(HTMLButtonElement)) {
-                helperButton = buttonElement;
-                helperButton.classList.add('mod-cta');
-                helperContainer.classList.add('voice-input-hidden');
-
-                helperButton.addEventListener('click', () => {
-                    const input = activeDocument.createElement('input');
-                    input.type = 'file';
-                    input.accept = '.wasm,application/wasm';
-                    input.onchange = () => {
-                        this.runAsync(async () => {
-                            const files = input.files ? Array.from(input.files) : [];
-                            const wasmFile = files.find(file => file.name === wasmFileName);
-
-                            if (!wasmFile) {
-                                new Notice(this.i18n.t('ui.settings.vadModeInstallInvalidName'));
-                                return;
-                            }
-
-                            const wasmBytes = new Uint8Array(await wasmFile.arrayBuffer());
-                            if (wasmBytes.length < 8 ||
-                                wasmBytes[0] !== 0x00 ||
-                                wasmBytes[1] !== 0x61 ||
-                                wasmBytes[2] !== 0x73 ||
-                                wasmBytes[3] !== 0x6d) {
-                                new Notice(this.i18n.t('ui.settings.vadModeInstallInvalidType'));
-                                return;
-                            }
-
-                            try {
-                                const adapter = this.app.vault.adapter;
-                                if (!(await adapter.exists(vadInstructionsPath))) {
-                                    try {
-                                        await adapter.mkdir(vadInstructionsPath);
-                                    } catch {
-                                        // Ignore errors when directory already exists or cannot be created
-                                    }
-                                }
-
-                                const wasmTarget = getLocalVadAssetPath(this.app, wasmFileName);
-                                await adapter.writeBinary(wasmTarget, toArrayBuffer(wasmBytes));
-                                new Notice(this.i18n.t('ui.settings.vadModeInstallSuccess'));
-                            } catch (error) {
-                                console.error(error);
-                                new Notice(this.i18n.t('notification.error.fileWrite'));
-                                throw error;
-                            }
-
-                            const hasLocal = await hasLocalVadAssets(this.app);
-                            await refreshVadUI('local');
-                            if (hasLocal) {
-                                new Notice(this.i18n.t('notification.success.vadInstallComplete'));
-                            }
-                        }, 'Failed to process VAD asset upload');
-                    };
-                    input.click();
-                });
-            }
-        }
-
-        const createVadDescription = (includeMissing: boolean, includeLocal: boolean): DocumentFragment => {
-            const fragment = activeDocument.createDocumentFragment();
-            fragment.appendText(this.i18n.t('ui.settings.vadModeDesc'));
-            fragment.appendChild(activeDocument.createElement('br'));
-            fragment.appendText(`${this.i18n.t('ui.options.vadServer')}: ${this.i18n.t('ui.settings.vadModeSummaryServer')}`);
-            fragment.appendChild(activeDocument.createElement('br'));
-            fragment.appendText(`${this.i18n.t('ui.options.vadLocal')}: ${this.i18n.t('ui.settings.vadModeSummaryLocal')}`);
-
-            if (includeMissing) {
-                fragment.appendChild(activeDocument.createElement('br'));
-                fragment.appendChild(activeDocument.createElement('br'));
-                fragment.appendText(this.i18n.t('ui.settings.vadModeLocalMissing', { path: vadInstructionsPath }));
-                fragment.appendChild(activeDocument.createElement('br'));
-                const link = activeDocument.createElement('a');
-                link.href = FVAD_DOWNLOAD_URL;
-                link.textContent = this.i18n.t('ui.settings.vadModeInstallLinkLabel');
-                link.target = '_blank';
-                link.rel = 'noopener noreferrer';
-                fragment.appendChild(link);
-            } else if (includeLocal) {
-                fragment.appendChild(activeDocument.createElement('br'));
-                fragment.appendChild(activeDocument.createElement('br'));
-                fragment.appendText(this.i18n.t('ui.settings.vadModeLocalAvailable', { path: vadInstructionsPath }));
-            }
-
-            return fragment;
+        const input = this.apiKeyInput;
+        return () => {
+            if (this.apiKeyInput === input) this.clearKeyInput();
         };
+    }
 
-        const refreshVadUI = async (mode: VadModeOption): Promise<boolean> => {
-            const hasLocal = await hasLocalVadAssets(this.app);
-            const includeMissing = mode === 'local' && !hasLocal;
-            const includeLocal = mode === 'local' && hasLocal;
-            vadModeSetting.setDesc(createVadDescription(includeMissing, includeLocal));
+    private renderTranscriptOption(setting: Setting, key: TranscriptOption): void {
+        setting.addToggle(toggle => toggle
+            .setValue(this.plugin.settings[key])
+            .onChange(value => this.plugin.setTranscriptOption(key, value)));
+    }
 
-            if (helperContainer && helperNote && helperButton) {
-                const shouldShowHelper = !Platform.isMobileApp && mode === 'local' && !hasLocal;
-                helperContainer.classList.toggle('voice-input-hidden', !shouldShowHelper);
-                while (helperNote.firstChild) {
-                    helperNote.removeChild(helperNote.firstChild);
-                }
-                if (shouldShowHelper) {
-                    helperNote.appendText(this.i18n.t('ui.settings.vadModeInstallDesc') + ' ');
-                    helperNote.createEl('a', {
-                        text: this.i18n.t('ui.settings.vadModeInstallLinkLabel'),
-                        href: FVAD_DOWNLOAD_URL,
-                        attr: { target: '_blank', rel: 'noopener noreferrer' }
-                    });
-                }
-            }
-
-            if (mode === 'disabled') {
-                return true;
-            }
-
-            return mode === 'local' ? hasLocal : true;
+    private formatSlider(setting: Setting, slider: SliderComponent, format: (value: number) => string): () => void {
+        // Obsidian 1.13+ supplies its own inline value. Older versions need a label.
+        let label: HTMLElement | undefined;
+        if (typeof slider.setDisplayFormat === 'function') slider.setDisplayFormat(format);
+        else label = setting.controlEl.createSpan({ cls: 'voice-input-setting-duration-text' });
+        const update = () => {
+            const text = format(slider.getValue());
+            label?.setText(text);
+            slider.sliderEl.setAttribute('aria-valuetext', text);
         };
+        slider.sliderEl.setAttribute('aria-label', setting.nameEl.textContent ?? '');
+        slider.sliderEl.addEventListener('input', update);
+        slider.sliderEl.addEventListener('change', update);
+        update();
+        return update;
+    }
 
-        void refreshVadUI(initialVadMode);
-
-        // AI Post-processing (dictionary-based)
-        new Setting(containerEl)
-            .setName(this.i18n.t('ui.settings.aiPostProcessing'))
-            .setDesc(this.i18n.t('ui.settings.aiPostProcessingDesc'))
-            .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.enableTranscriptionCorrection)
-                .onChange((value) => {
-                    this.runAsync(async () => {
-                        this.plugin.settings.enableTranscriptionCorrection = value;
-                        await this.plugin.saveSettings();
-                    }, 'Failed to toggle AI post-processing');
-                }));
-
-        // Maximum Recording Duration
-        const maxRecordingSetting = new Setting(containerEl)
-            .setName(this.i18n.t('ui.settings.maxRecordingDuration'))
-            .setDesc(this.i18n.t('ui.settings.maxRecordingDurationDesc', { min: UI_CONSTANTS.RECORDING_SECONDS_MIN, max: Math.floor(UI_CONSTANTS.RECORDING_SECONDS_MAX / 60) }));
-
-        // Add text display for current value
-        const durationText = maxRecordingSetting.controlEl.createEl('span', {
-            cls: 'voice-input-setting-duration-text',
-            text: this.formatDuration(this.plugin.settings.maxRecordingSeconds)
-        });
-
-        maxRecordingSetting
-            .addSlider(slider => slider
-                .setLimits(UI_CONSTANTS.RECORDING_SECONDS_MIN, UI_CONSTANTS.RECORDING_SECONDS_MAX, UI_CONSTANTS.RECORDING_SECONDS_STEP) // 30秒〜10分、定数に基づく刻み
-                .setValue(this.plugin.settings.maxRecordingSeconds)
-                .setDynamicTooltip()
-                .onChange((value) => {
+    private renderDuration(setting: Setting): void {
+        setting
+            .addSlider(slider => {
+                slider.setLimits(UI_CONSTANTS.RECORDING_SECONDS_MIN, UI_CONSTANTS.RECORDING_SECONDS_MAX,
+                    UI_CONSTANTS.RECORDING_SECONDS_STEP).setValue(this.plugin.settings.maxRecordingSeconds);
+                this.formatSlider(setting, slider, seconds => this.formatDuration(seconds));
+                slider.onChange(value => {
                     this.plugin.settings.maxRecordingSeconds = value;
-                    durationText.setText(this.formatDuration(value));
-                    this.runAsync(async () => {
-                        await this.plugin.saveSettings();
-                    }, 'Failed to update max recording duration');
-                }))
+                    this.runAsync(() => this.plugin.saveSettings(), 'Failed to update max recording duration');
+                });
+            })
             .addExtraButton(button => button
                 .setIcon('reset')
                 .setTooltip(this.i18n.t('ui.buttons.reset'))
@@ -460,19 +333,14 @@ export class VoiceInputSettingTab extends PluginSettingTab {
                     this.plugin.settings.maxRecordingSeconds = DEFAULT_SETTINGS.maxRecordingSeconds;
                     this.runAsync(async () => {
                         await this.plugin.saveSettings();
-                        this.display(); // Refresh UI
+                        this.refreshSettings();
                     }, 'Failed to reset max recording duration');
                 }));
+    }
 
-        // Dictionary (Unified table editor) - Show for all languages
-        new Setting(containerEl)
-            .setName(this.i18n.t('ui.settings.customDictionary'))
-            .setDesc(this.i18n.t('ui.settings.customDictionaryDesc'));
-
-        // Create table container for dictionary tables
-        const tableContainer = containerEl.createDiv('voice-input-dictionary-table-container');
-
-        // Definite Corrections Section (no heading to comply with Obsidian guidelines)
+    private renderDictionary(setting: Setting): void {
+        setting.settingEl.addClass('voice-input-dictionary-setting');
+        const tableContainer = setting.settingEl.createDiv('voice-input-dictionary-table-container');
         new Setting(tableContainer)
             .setName(this.i18n.t('ui.settings.dictionaryDefinite', { max: DICTIONARY_CONSTANTS.MAX_DEFINITE_CORRECTIONS }))
             .setDesc(this.i18n.t('ui.help.dictionaryFromComma'));
@@ -481,52 +349,63 @@ export class VoiceInputSettingTab extends PluginSettingTab {
             this.plugin.settings.customDictionary.definiteCorrections,
             false
         );
+    }
 
-        // Import/Export buttons
-        new Setting(containerEl)
-            .setName(this.i18n.t('ui.settings.dictionaryImportExport'))
-            .setDesc(this.i18n.t('ui.settings.dictionaryImportExportDesc'))
-            .addButton(button => button
-                .setButtonText(this.i18n.t('ui.buttons.export'))
-                .onClick(() => this.exportDictionary()))
-            .addButton(button => button
-                .setButtonText(this.i18n.t('ui.buttons.import'))
-                .onClick(() => this.importDictionary()));
+    private renderImportExport(setting: Setting): void {
+        setting.addButton(button => button
+            .setButtonText(this.i18n.t('ui.buttons.export'))
+            .onClick(() => this.exportDictionary()))
+        .addButton(button => button
+            .setButtonText(this.i18n.t('ui.buttons.import'))
+            .onClick(() => this.importDictionary()));
+    }
 
-        // Debug Settings Section - Removed as per ai-transcriber pattern
-        // containerEl.createEl('h3', { text: this.i18n.t('ui.titles.debugSettings') || 'Debug Settings' });
+    private get autoStopDelay(): number {
+        return this.pendingDelay?.ms ?? this.plugin.settings.autoStopSilenceDuration;
+    }
 
-        // Debug Mode Toggle - Removed as per ai-transcriber pattern (controlled via data.json only)
-        // new Setting(containerEl)
-        //     .setName(this.i18n.t('ui.settings.debugMode') || 'Debug Mode')
-        //     .setDesc(this.i18n.t('ui.settings.debugModeDesc') || 'Enable detailed logging for development and troubleshooting')
-        //     .addToggle(toggle => toggle
-        //         .setValue(this.plugin.settings.debugMode)
-        //         .onChange(async (value) => {
-        //             this.plugin.settings.debugMode = value;
-        //             await this.plugin.saveSettings();
-        //             this.logger.info('Debug mode changed', { debugMode: value });
-        //         }));
+    private saveDelay(ms: number): void {
+        // Programmatic setValue can also fire onChange.
+        if (!isSilenceDuration(ms) || ms === this.autoStopDelay) return;
+        const request = { ms };
+        this.pendingDelay = request;
+        this.vadControls.forEach(refresh => refresh());
+        this.runAsync(async () => {
+            try {
+                await this.plugin.changeAutoStopDelay(ms);
+            } finally {
+                // A later drag or reset takes precedence over this write.
+                if (this.pendingDelay === request) {
+                    this.pendingDelay = undefined;
+                    if (this.autoStopDelay !== ms) this.vadControls.forEach(refresh => refresh());
+                }
+            }
+        }, 'Failed to save auto-stop delay');
+    }
 
-        // Log Level Dropdown (only shown when debug mode is enabled) - Removed as per ai-transcriber pattern
-        // if (this.plugin.settings.debugMode) {
-        //     new Setting(containerEl)
-        //         .setName(this.i18n.t('ui.settings.logLevel') || 'Log Level')
-        //         .setDesc(this.i18n.t('ui.settings.logLevelDesc') || 'Set the minimum log level to display')
-        //         .addDropdown(dropdown => dropdown
-        //             .addOption('0', 'ERROR')
-        //             .addOption('1', 'WARN')
-        //             .addOption('2', 'INFO')
-        //             .addOption('3', 'DEBUG')
-        //             .addOption('4', 'TRACE')
-        //             .setValue(String(this.plugin.settings.logLevel))
-        //             .onChange(async (value) => {
-        //                 this.plugin.settings.logLevel = parseInt(value) as LogLevel;
-        //                 await this.plugin.saveSettings();
-        //                 this.logger.info('Log level changed', { logLevel: this.plugin.settings.logLevel });
-        //             }));
-        // }
-
+    private renderAutoStop(setting: Setting): () => void {
+        const { SILENCE_MIN_MS, SILENCE_MAX_MS, SILENCE_STEP_MS } = VAD_CONSTANTS;
+        let refresh: () => void = () => undefined;
+        setting.addSlider(slider => {
+            // Preview every movement but only persist the committed position.
+            slider.setInstant(false)
+                .setLimits(SILENCE_MIN_MS / 1000, SILENCE_MAX_MS / 1000, SILENCE_STEP_MS / 1000)
+                .setValue(this.autoStopDelay / 1000);
+            const updateLabel = this.formatSlider(setting, slider, seconds => seconds === 0
+                ? this.i18n.t('ui.settings.silenceOff')
+                : this.i18n.t('ui.settings.silenceValue', { seconds }));
+            refresh = () => {
+                const seconds = this.autoStopDelay / 1000;
+                if (slider.getValue() !== seconds) slider.setValue(seconds);
+                updateLabel();
+            };
+            slider.onChange(seconds => this.saveDelay(seconds * 1000));
+        }).addExtraButton(button => button
+            .setIcon('reset')
+            .setTooltip(this.i18n.t('ui.buttons.reset'))
+            .onClick(() => this.saveDelay(DEFAULT_SETTINGS.autoStopSilenceDuration)));
+        this.vadControls.add(refresh);
+        return () => { this.vadControls.delete(refresh); };
     }
 
     /**
@@ -535,28 +414,20 @@ export class VoiceInputSettingTab extends PluginSettingTab {
     private runAsync(task: () => Promise<void>, context: string): void {
         void task().catch((error) => {
             this.logger.error(context, error);
+            new Notice(this.i18n.t('error.general.error'));
         });
     }
 
-    private handleApiKeyInputChange(value: string, apiKeySetting: Setting): void {
-        if (value && !value.includes('*')) {
-            if (!SecurityUtils.validateOpenAIAPIKey(value)) {
-                apiKeySetting.descEl.addClass('voice-input-setting-error');
-                apiKeySetting.setDesc(this.i18n.t('error.api.invalidKeyDetail'));
-            } else {
-                apiKeySetting.descEl.removeClass('voice-input-setting-error');
-                apiKeySetting.setDesc(this.i18n.t('ui.settings.apiKeyDesc'));
-                this.plugin.settings.openaiApiKey = value;
-                this.runAsync(async () => {
-                    await this.plugin.saveSettings();
-                }, 'Failed to save API key');
-            }
-        }
+    hide() {
+        this.vadControls.clear();
+        this.clearKeyInput();
     }
 
-    hide() {
+    private clearKeyInput(): void {
+        window.clearTimeout(this.testTimer);
         // Clean up event listeners
         if (this.apiKeyInput && this.blurHandler) {
+            this.blurHandler();
             this.apiKeyInput.removeEventListener('blur', this.blurHandler);
             this.apiKeyInput = null;
             this.blurHandler = null;
@@ -576,17 +447,6 @@ export class VoiceInputSettingTab extends PluginSettingTab {
             return `${minutes} ${this.i18n.t('ui.units.minutes')}`;
         }
         return `${minutes} ${this.i18n.t('ui.units.minutes')} ${remainingSeconds} ${this.i18n.t('ui.units.seconds')}`;
-    }
-
-    /**
-	 * Format duration in milliseconds to human-readable string
-	 */
-    private formatDurationMs(milliseconds: number): string {
-        const seconds = milliseconds / 1000;
-        if (seconds < 1) {
-            return `${(Math.round(seconds * 10) / 10).toFixed(1)} ${this.i18n.t('ui.units.seconds')}`;
-        }
-        return `${seconds.toFixed(1)} ${this.i18n.t('ui.units.seconds')}`;
     }
 
     /**
@@ -621,6 +481,7 @@ export class VoiceInputSettingTab extends PluginSettingTab {
                 cls: 'voice-input-dictionary-add-button'
             });
             addButton.onclick = () => {
+                if (entries.length >= DICTIONARY_CONSTANTS.MAX_DEFINITE_CORRECTIONS) return;
                 const newEntry = { from: [''], to: '' };
                 entries.push(newEntry);
                 this.renderTableRows(tbody, entries, isContextual, isReadOnly);
@@ -694,14 +555,6 @@ export class VoiceInputSettingTab extends PluginSettingTab {
     private async saveDictionary() {
         await this.plugin.saveSettings();
 
-        // Update all open Voice Input views
-        const updatePromises = this.app.workspace.getLeavesOfType(VIEW_TYPE_VOICE_INPUT).map(async leaf => {
-            const view = await DeferredViewHelper.safeGetVoiceInputView(leaf);
-            if (view?.actions?.updateTranscriptionService) {
-                view.actions.updateTranscriptionService();
-            }
-        });
-        await Promise.all(updatePromises);
     }
 
     /**
@@ -777,7 +630,7 @@ export class VoiceInputSettingTab extends PluginSettingTab {
                     };
 
                     await this.plugin.saveSettings();
-                    this.display(); // Refresh UI
+                    this.refreshSettings();
 
                     new Notice(this.i18n.t('notification.success.dictionaryImported'));
                 } catch (error) {
@@ -804,6 +657,11 @@ export class VoiceInputSettingTab extends PluginSettingTab {
             return false;
         }
         const record = value as Record<string, unknown>;
-        return Array.isArray(record.definiteCorrections);
+        return Array.isArray(record.definiteCorrections)
+            && record.definiteCorrections.every((item: unknown) => {
+                if (!item || typeof item !== 'object' || !('to' in item) || !('from' in item)) return false;
+                return typeof item.to === 'string' && (typeof item.from === 'string' ||
+                    (Array.isArray(item.from) && item.from.every((term: unknown) => typeof term === 'string')));
+            });
     }
 }

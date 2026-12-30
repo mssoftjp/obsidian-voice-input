@@ -4,11 +4,16 @@
  */
 
 import { getObsidianLocale } from '../../../src/types/obsidian-internal';
-import { App } from 'obsidian';
+import { App, getLanguage } from 'obsidian';
+
+function localeApp(data: object): App {
+    return Object.assign(new App(), data);
+}
 
 // Mock Obsidian's moment export
 jest.mock('obsidian', () => ({
     ...jest.requireActual('obsidian'),
+    getLanguage: jest.fn(),
     moment: {
         locale: jest.fn()
     }
@@ -21,68 +26,75 @@ describe('Locale Detection', () => {
     beforeEach(() => {
         // Reset mocks
         (moment.locale as jest.Mock).mockReset();
+        jest.mocked(getLanguage).mockReset();
     });
 
     describe('getObsidianLocale() function', () => {
+        it('prefers the public API over the legacy vault locale', () => {
+            jest.mocked(getLanguage).mockReturnValue('ko-KR');
+            const app = localeApp({ vault: { config: { locale: 'ja' } } });
+            expect(getObsidianLocale(app)).toBe('ko-kr');
+        });
+
         it('should detect ja-JP locale from vault config', () => {
-            const mockApp = {
+            const mockApp = localeApp({
                 vault: {
                     config: {
                         locale: 'ja-JP'
                     }
                 }
-            } as App;
+            });
 
             const result = getObsidianLocale(mockApp);
             expect(result).toBe('ja-jp');
         });
 
         it('should detect en-US locale from vault config', () => {
-            const mockApp = {
+            const mockApp = localeApp({
                 vault: {
                     config: {
                         locale: 'en-US'
                     }
                 }
-            } as App;
+            });
 
             const result = getObsidianLocale(mockApp);
             expect(result).toBe('en-us');
         });
 
         it('should detect zh-CN locale from vault config', () => {
-            const mockApp = {
+            const mockApp = localeApp({
                 vault: {
                     config: {
                         locale: 'zh-CN'
                     }
                 }
-            } as App;
+            });
 
             const result = getObsidianLocale(mockApp);
             expect(result).toBe('zh-cn');
         });
 
         it('should detect ko-KR locale from vault config', () => {
-            const mockApp = {
+            const mockApp = localeApp({
                 vault: {
                     config: {
                         locale: 'ko-KR'
                     }
                 }
-            } as App;
+            });
 
             const result = getObsidianLocale(mockApp);
             expect(result).toBe('ko-kr');
         });
 
         it('should fallback to app.locale when vault config is not available', () => {
-            const mockApp = {
+            const mockApp = localeApp({
                 locale: 'ja-JP',
                 vault: {
                     config: {}
                 }
-            } as App;
+            });
 
             const result = getObsidianLocale(mockApp);
             expect(result).toBe('ja-jp');
@@ -91,11 +103,11 @@ describe('Locale Detection', () => {
         it('should fallback to moment.locale() when app locale is not available', () => {
             (moment.locale as jest.Mock).mockReturnValue('zh-CN');
             
-            const mockApp = {
+            const mockApp = localeApp({
                 vault: {
                     config: {}
                 }
-            } as App;
+            });
 
             const result = getObsidianLocale(mockApp);
             expect(result).toBe('zh-cn');
@@ -105,11 +117,11 @@ describe('Locale Detection', () => {
         it('should fallback to "en" when no locale is available', () => {
             (moment.locale as jest.Mock).mockReturnValue(undefined);
             
-            const mockApp = {
+            const mockApp = localeApp({
                 vault: {
                     config: {}
                 }
-            } as App;
+            });
 
             const result = getObsidianLocale(mockApp);
             expect(result).toBe('en');
@@ -126,13 +138,13 @@ describe('Locale Detection', () => {
             ];
 
             testCases.forEach(({ input, expected }) => {
-                const mockApp = {
+                const mockApp = localeApp({
                     vault: {
                         config: {
                             locale: input
                         }
                     }
-                } as App;
+                });
 
                 const result = getObsidianLocale(mockApp);
                 expect(result).toBe(expected);
@@ -142,7 +154,7 @@ describe('Locale Detection', () => {
         it('should handle missing vault property gracefully', () => {
             (moment.locale as jest.Mock).mockReturnValue('en-US');
             
-            const mockApp = {} as App;
+            const mockApp = localeApp({});
 
             const result = getObsidianLocale(mockApp);
             expect(result).toBe('en-us');
@@ -151,25 +163,25 @@ describe('Locale Detection', () => {
         it('should handle null/undefined moment locale gracefully', () => {
             (moment.locale as jest.Mock).mockReturnValue(null);
             
-            const mockApp = {
+            const mockApp = localeApp({
                 vault: {
                     config: {}
                 }
-            } as App;
+            });
 
             const result = getObsidianLocale(mockApp);
             expect(result).toBe('en');
         });
 
         it('should prioritize vault config over app locale', () => {
-            const mockApp = {
+            const mockApp = localeApp({
                 locale: 'en-US', // This should be ignored
                 vault: {
                     config: {
                         locale: 'ja-JP' // This should take priority
                     }
                 }
-            } as App;
+            });
 
             const result = getObsidianLocale(mockApp);
             expect(result).toBe('ja-jp');
@@ -178,12 +190,12 @@ describe('Locale Detection', () => {
         it('should prioritize app locale over moment locale', () => {
             (moment.locale as jest.Mock).mockReturnValue('ko-KR'); // This should be ignored
             
-            const mockApp = {
+            const mockApp = localeApp({
                 locale: 'zh-CN', // This should take priority
                 vault: {
                     config: {}
                 }
-            } as App;
+            });
 
             const result = getObsidianLocale(mockApp);
             expect(result).toBe('zh-cn');
@@ -200,13 +212,13 @@ describe('Locale Detection', () => {
             ];
 
             complexLocales.forEach(({ input, expected }) => {
-                const mockApp = {
+                const mockApp = localeApp({
                     vault: {
                         config: {
                             locale: input
                         }
                     }
-                } as App;
+                });
 
                 const result = getObsidianLocale(mockApp);
                 expect(result).toBe(expected);
@@ -245,7 +257,7 @@ describe('Locale Detection', () => {
             fallbackChains.forEach(({ name, mockApp, momentReturn, expected }) => {
                 (moment.locale as jest.Mock).mockReturnValue(momentReturn);
                 
-                const result = getObsidianLocale(mockApp as App);
+                const result = getObsidianLocale(localeApp(mockApp));
                 expect(result).toBe(expected);
             });
         });

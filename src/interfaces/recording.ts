@@ -1,32 +1,18 @@
-/**
- * Recording stop reason types
- */
-export type StopReasonType = 'manual' | 'vad-auto' | 'max-duration' | 'error';
+import type { Locale } from './i18n';
+import type { SimpleCorrectionDictionary } from './transcription';
 
-/**
- * Recording stop reason interface
- */
-export interface StopReason {
-  type: StopReasonType;
-  message?: string;
+export type StopReasonType = 'manual' | 'vad-auto' | 'max-duration' | 'hold' | 'cancel';
+
+export interface RecordingOptions {
+  language: Locale;
+  dictionary: SimpleCorrectionDictionary;
+  correction: boolean;
+  lineBreakBetweenRecordings: boolean;
+  keyVersion: number;
 }
 
-/**
- * Audio processing queue item
- */
-export interface AudioQueueItem {
-  audioBlob: Blob;
-  timestamp: number;
-  stopReason: StopReason;
-}
-
-/**
- * Recording state interface
- */
-export interface RecordingState {
-  isRecording: boolean;
-  isPushToTalkMode: boolean;
-  lastStopReason?: StopReason;
-  processingQueue: AudioQueueItem[];
-  activeVadMode?: 'server' | 'local' | 'disabled';
+export interface AudioQueueItem extends RecordingOptions {
+  blob: Blob;
+  hold?: 'closed' | 'failed' | 'keyChanged';
+  error?: string;
 }

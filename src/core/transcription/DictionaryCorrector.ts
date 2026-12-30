@@ -1,12 +1,5 @@
-
 import { CorrectionRule, ITextCorrector, SimpleCorrectionDictionary, CorrectionEntry } from '../../interfaces';
 
-/**
- * 辞書修正設定
- *
- * CLAUDE.mdの哲学に従った設計:
- * - シンプルな固定置換のみをサポート
- */
 export interface DictionarySettings {
     enabled: boolean;
     customRules: CorrectionRule[];
@@ -37,7 +30,6 @@ export class DictionaryCorrector implements ITextCorrector {
             return Promise.resolve(text);
         }
 
-        // 空文字または短すぎるテキストは処理しない
         if (!text || text.trim().length < 2) {
             return Promise.resolve(text);
         }
@@ -65,10 +57,10 @@ export class DictionaryCorrector implements ITextCorrector {
         for (const correction of this.correctionDictionary.definiteCorrections) {
             // Handle multiple patterns per correction
             for (const pattern of correction.from) {
-                if (result.includes(pattern)) {
+                if (pattern && result.includes(pattern)) {
                     result = result.replace(
                         new RegExp(this.escapeRegExp(pattern), 'g'),
-                        correction.to
+                        () => correction.to
                     );
                 }
             }

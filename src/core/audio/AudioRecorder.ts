@@ -2,10 +2,9 @@ import { VADProcessor } from './VADProcessor';
 import { AudioVisualizer, SimpleAudioLevelIndicator } from './AudioVisualizer';
 import { AudioRecorderOptions } from '../../interfaces';
 import { TranscriptionError, TranscriptionErrorType } from '../../errors';
-import { AudioRingBuffer } from './AudioRingBuffer';
 import { createAudioWorkletBlobURL, revokeAudioWorkletBlobURL } from './AudioWorkletSource';
-import { AUDIO_CONSTANTS, DEFAULT_AUDIO_SETTINGS, DEFAULT_VAD_SETTINGS, VAD_CONSTANTS } from '../../config';
-import { Disposable, CompositeDisposable } from '../../interfaces';
+import { AUDIO_CONSTANTS, DEFAULT_AUDIO_SETTINGS, DEFAULT_VAD_SETTINGS } from '../../config';
+import { Disposable } from '../../interfaces';
 import { Logger } from '../../utils';
 import { createServiceLogger } from '../../services';
 import { WindowWithWebkitAudio } from '../../types';
@@ -26,7 +25,7 @@ export class AudioRecorder extends Disposable {
     private analyserNode: AnalyserNode | null = null;
     private processingAnalyserNode: AnalyserNode | null = null;
     private sourceNode: MediaStreamAudioSourceNode | null = null;
-    private gainNode: GainNode | null = null; // 音声増幅用
+    private gainNode: GainNode | null = null;
     private highPassFilter: BiquadFilterNode | null = null; // 80Hz HPF
     private lowPassFilter: BiquadFilterNode | null = null; // 7.6kHz LPF
     private workletNode: AudioWorkletNode | null = null;
@@ -36,20 +35,20 @@ export class AudioRecorder extends Disposable {
     private isRecording: boolean = false;
     private stream: MediaStream | null = null;
     private options: AudioRecorderOptions;
-    private silenceTimer: number | null = null;
-    private lastSpeechTime: number = 0;
-    private continuousAudioData: Float32Array[] = [];
-    private audioRingBuffer: AudioRingBuffer;
+    private stopping?: Promise<Blob | null>;
+    private stopped = false;
+    private cancelStop?: () => void;
     private sampleRate: number = AUDIO_CONSTANTS.SAMPLE_RATE;
     private analyserFrameRequest: number | null = null;
     private analyserDataBuffer: Float32Array | null = null;
     private workletReady: boolean = false;
+    private readonly onProcessorError = (): void => {
+        if (this.isRecording && this.options.useVAD) this.options.onFailure();
+    };
     private workletBlobURL: string | null = null;
     private microphoneReady: boolean = false;
     private audioDataReceived: boolean = false;
-    private disposables: CompositeDisposable = new CompositeDisposable();
     private logger: Logger | null = null;
-    private recordingStartTime: number = 0;
     private maxRecordingTimer: number | null = null;
     private isStarting: boolean = false;
 
@@ -57,37 +56,21 @@ export class AudioRecorder extends Disposable {
         super();
         this.options = options;
 
-        // Loggerの遅延初期化（ServiceLocatorから取得）
         try {
             this.logger = createServiceLogger('AudioRecorder');
         } catch {
-            // ServiceLocatorがまだ初期化されていない場合は後で初期化
             this.logger = null;
         }
 
-        // 型ガードでVADの使用を判定
         if (options.useVAD) {
-            // TypeScriptの型推論により、ここではoptions.appが必須であることが保証される
-            this.vadProcessor = new VADProcessor(options.app, {
-                vadMode: options.vadMode || DEFAULT_VAD_SETTINGS.mode,
-                minSpeechDuration: options.minSpeechDuration || DEFAULT_VAD_SETTINGS.minSpeechDuration,
-                minSilenceDuration: options.minSilenceDuration || DEFAULT_VAD_SETTINGS.minSilenceDuration,
-                speechPadding: DEFAULT_VAD_SETTINGS.speechPadding
-            });
+            this.vadProcessor = new VADProcessor(options);
         }
-        // VADを使用しない場合は、vadProcessorはnullのまま
-
-        // Initialize ring buffer with max recording duration
-        const maxSeconds = this.options.maxRecordingSeconds || AUDIO_CONSTANTS.MAX_RECORDING_SECONDS;
-        this.audioRingBuffer = new AudioRingBuffer(maxSeconds, this.sampleRate);
     }
 
     async initialize(): Promise<void> {
         this.throwIfDisposed();
 
-        // 既にAudioContextが有効なら再初期化はスキップ
         if (this.audioContext && this.audioContext.state !== 'closed') {
-            // まだビジュアライザー未生成ならここで生成
             if (!this.visualizer && this.options.visualizerContainer) {
                 this.visualizer = this.options.useSimpleVisualizer
                     ? new SimpleAudioLevelIndicator(this.options.visualizerContainer)
@@ -98,6 +81,7 @@ export class AudioRecorder extends Disposable {
 
         if (this.options.useVAD && this.vadProcessor) {
             await this.vadProcessor.initialize();
+            this.throwIfDisposed();
         }
 
         // Create audio context with configured sample rate and low latency hint
@@ -116,6 +100,9 @@ export class AudioRecorder extends Disposable {
             latencyHint: AUDIO_CONSTANTS.LATENCY_HINT // Low latency mode for faster initialization
         });
         this.sampleRate = this.audioContext.sampleRate;
+        this.audioContext.onstatechange = () => {
+            if (this.isRecording) this.vadProcessor?.resetContinuity();
+        };
 
         // Try to use AudioWorklet with blob URL
         if (this.audioContext.audioWorklet) {
@@ -126,7 +113,7 @@ export class AudioRecorder extends Disposable {
                 this.workletReady = true;
                 this.logger?.info('AudioWorklet initialized successfully using blob URL');
             } catch {
-                this.logger?.info('AudioWorklet not available, using ScriptProcessor fallback');
+                this.logger?.info('AudioWorklet not available, using analyser fallback');
                 this.workletReady = false;
                 // Clean up blob URL if it was created
                 if (this.workletBlobURL) {
@@ -139,6 +126,7 @@ export class AudioRecorder extends Disposable {
             this.workletReady = false;
         }
 
+        this.throwIfDisposed();
         // Create visualizer if container provided
         if (this.options.visualizerContainer) {
             if (this.options.useSimpleVisualizer) {
@@ -158,7 +146,6 @@ export class AudioRecorder extends Disposable {
         this.isStarting = true;
 
         try {
-            // Ensure AudioContext exists (防御的)
             if (!this.audioContext || this.audioContext.state === 'closed') {
                 await this.initialize();
             }
@@ -169,18 +156,18 @@ export class AudioRecorder extends Disposable {
                     'Audio context is not initialized'
                 );
             }
-            // Safariなどでのsuspend対策
             if (audioContext.state === 'suspended') {
                 await audioContext.resume();
             }
 
+            this.throwIfDisposed();
             // Log recording session start
             this.logger?.info('Starting recording session', {
                 sampleRate: AUDIO_CONSTANTS.SAMPLE_RATE,
                 channelCount: DEFAULT_AUDIO_SETTINGS.channelCount,
                 maxDuration: this.options.maxRecordingSeconds || AUDIO_CONSTANTS.MAX_RECORDING_SECONDS,
                 vadEnabled: this.options.useVAD !== false,
-                vadMode: this.options.useVAD !== false ? (this.options.vadMode || DEFAULT_VAD_SETTINGS.mode) : DEFAULT_VAD_SETTINGS.mode
+                vadMode: this.options.useVAD !== false ? (this.options.vadMode ?? DEFAULT_VAD_SETTINGS.mode) : DEFAULT_VAD_SETTINGS.mode
             });
 
             // Notify initialization started
@@ -189,7 +176,7 @@ export class AudioRecorder extends Disposable {
             }
 
             // Get microphone access with optimized settings for transcription
-            this.stream = await navigator.mediaDevices.getUserMedia({
+            const stream = await navigator.mediaDevices.getUserMedia({
                 audio: {
                     sampleRate: AUDIO_CONSTANTS.SAMPLE_RATE,     // Optimal for speech recognition
                     channelCount: DEFAULT_AUDIO_SETTINGS.channelCount,  // Mono audio
@@ -199,6 +186,11 @@ export class AudioRecorder extends Disposable {
                 }
             });
 
+            if (this.isDisposed) {
+                stream.getTracks().forEach(track => track.stop());
+                throw new Error('Cancelled microphone request');
+            }
+            this.stream = stream;
             // Monitor stream tracks for mute state
             const audioTrack = this.stream.getAudioTracks()[0];
             if (audioTrack) {
@@ -211,6 +203,7 @@ export class AudioRecorder extends Disposable {
                 audioTrack.addEventListener('mute', () => {
                     this.logger?.debug('Microphone muted');
                     this.microphoneReady = false;
+                    if (this.isRecording) this.options.onFailure();
                 });
 
                 audioTrack.addEventListener('unmute', () => {
@@ -234,18 +227,18 @@ export class AudioRecorder extends Disposable {
             this.sourceNode = audioContext.createMediaStreamSource(this.stream);
             const gainNode = audioContext.createGain();
             this.gainNode = gainNode;
-            gainNode.gain.value = DEFAULT_AUDIO_SETTINGS.gain; // デフォルトゲイン
+            gainNode.gain.value = DEFAULT_AUDIO_SETTINGS.gain;
 
             // Create BiquadFilters for band-limiting
             const highPassFilter = audioContext.createBiquadFilter();
             this.highPassFilter = highPassFilter;
             highPassFilter.type = 'highpass';
-            highPassFilter.frequency.value = AUDIO_CONSTANTS.FILTERS.HIGH_PASS_FREQ; // HPF - 低域ノイズ除去
+            highPassFilter.frequency.value = AUDIO_CONSTANTS.FILTERS.HIGH_PASS_FREQ;
 
             const lowPassFilter = audioContext.createBiquadFilter();
             this.lowPassFilter = lowPassFilter;
             lowPassFilter.type = 'lowpass';
-            lowPassFilter.frequency.value = AUDIO_CONSTANTS.FILTERS.LOW_PASS_FREQ; // LPF - 音声帯域に制限
+            lowPassFilter.frequency.value = AUDIO_CONSTANTS.FILTERS.LOW_PASS_FREQ;
 
             const analyserNode = audioContext.createAnalyser();
             this.analyserNode = analyserNode;
@@ -273,25 +266,22 @@ export class AudioRecorder extends Disposable {
             });
 
             this.chunks = [];
-            this.continuousAudioData = [];
             this.isRecording = true;
-            this.recordingStartTime = Date.now();
 
             // Set up maximum recording time limit
             const maxSeconds = this.options.maxRecordingSeconds || AUDIO_CONSTANTS.MAX_RECORDING_SECONDS;
             this.maxRecordingTimer = window.setTimeout(() => {
-                this.logger?.info(`Maximum recording time (${maxSeconds}s) reached, stopping recording`);
-                void this.stopRecording()
-                    .then((audioBlob) => {
-                        if (audioBlob && this.options.onSpeechEnd) {
-                            this.options.onSpeechEnd(audioBlob);
-                        }
-                    })
-                    .catch(error => {
-                        this.logger?.error('Failed to stop recording after reaching max duration', error);
-                    });
+                this.requestAutoStop('max-duration');
             }, maxSeconds * 1000);
 
+            this.mediaRecorder.onerror = () => this.options.onFailure();
+            this.mediaRecorder.onstop = () => {
+                this.stopped = true;
+                if (this.isRecording) this.options.onFailure();
+            };
+            audioTrack?.addEventListener('ended', () => {
+                if (this.isRecording) this.options.onFailure();
+            });
             this.mediaRecorder.ondataavailable = (event) => {
                 if (event.data.size > 0) {
                     this.chunks.push(event.data);
@@ -309,7 +299,7 @@ export class AudioRecorder extends Disposable {
             });
 
         } catch (error) {
-            this.logger?.error('Failed to start recording', error);
+            this.dispose();
             throw error;
         } finally {
             this.isStarting = false;
@@ -335,6 +325,8 @@ export class AudioRecorder extends Disposable {
                     channelCount: 1
                 });
 
+                this.workletNode.addEventListener('processorerror', this.onProcessorError);
+
                 // Configure worklet
                 this.workletNode.port.postMessage({
                     type: 'configure',
@@ -349,8 +341,8 @@ export class AudioRecorder extends Disposable {
                     if (event.data.type === 'audio' && this.isRecording) {
                         try {
                             this.processAudioData(event.data.data);
-                        } catch (error) {
-                            this.logger?.error('Failed to process audio data from AudioWorklet', error);
+                        } catch {
+                            this.options.onFailure();
                         }
                     } else if (event.data.type === 'log') {
                         this.logger?.debug(event.data.message);
@@ -384,6 +376,7 @@ export class AudioRecorder extends Disposable {
             this.analyserDataBuffer = new Float32Array(analyser.fftSize);
         }
 
+        let lastSample = Math.floor((this.audioContext?.currentTime ?? 0) * this.sampleRate);
         const processFrame = (): void => {
             if (!this.isRecording || !this.processingAnalyserNode || !this.analyserDataBuffer) {
                 this.analyserFrameRequest = null;
@@ -393,12 +386,17 @@ export class AudioRecorder extends Disposable {
             const analyserBuffer = this.analyserDataBuffer as Float32Array<ArrayBuffer>;
             this.processingAnalyserNode.getFloatTimeDomainData(analyserBuffer);
 
-            // Copy the buffer to avoid mutation before processing completes
-            const audioData = new Float32Array(analyserBuffer);
+            // Analyser windows overlap. Only consume samples that have arrived since the last tick.
+            const current = Math.floor((this.audioContext?.currentTime ?? 0) * this.sampleRate);
+            const elapsed = current - lastSample;
+            if (elapsed > analyserBuffer.length || elapsed < 0) this.vadProcessor?.resetContinuity();
+            const fresh = Math.min(analyserBuffer.length, elapsed);
+            lastSample = current;
             try {
-                this.processAudioData(audioData);
-            } catch (error) {
-                this.logger?.error('Failed to process audio data from analyser fallback', error);
+                if (fresh > 0) this.processAudioData(analyserBuffer.subarray(analyserBuffer.length - fresh));
+            } catch {
+                this.options.onFailure();
+                return;
             }
 
             this.analyserFrameRequest = window.requestAnimationFrame(processFrame);
@@ -409,7 +407,7 @@ export class AudioRecorder extends Disposable {
 
     private stopAnalyserProcessing(): void {
         if (this.analyserFrameRequest !== null) {
-            cancelAnimationFrame(this.analyserFrameRequest);
+            window.cancelAnimationFrame(this.analyserFrameRequest);
             this.analyserFrameRequest = null;
         }
         this.analyserDataBuffer = null;
@@ -420,9 +418,6 @@ export class AudioRecorder extends Disposable {
         if (!this.isRecording) {
             return;
         }
-
-        // Write to ring buffer to prevent unlimited memory growth
-        this.audioRingBuffer.write(audioData);
 
         // Check for actual audio data to confirm microphone is working
         const audioLevel = Math.max(...audioData.map(Math.abs));
@@ -441,145 +436,83 @@ export class AudioRecorder extends Disposable {
                 }
             }
         }
-        if (this.options.useVAD) {
-            // VADモード: 音声区間を自動検出
-            this.continuousAudioData.push(audioData);
-
-            // Accumulate audio data for VAD processing
-            if (this.continuousAudioData.length >= VAD_CONSTANTS.VAD_ACCUMULATION_THRESHOLD) { // Process when enough frames accumulated
-                const combinedData = this.combineAudioData(this.continuousAudioData);
-                this.continuousAudioData = [];
-                // Process with VAD
-                const segments = this.vadProcessor ? this.vadProcessor.detectSpeechSegments(combinedData) : [];
-
-                if (segments.length > 0) {
-                    this.handleSpeechDetected();
-                } else {
-                    this.handleSilenceDetected();
-                }
-            }
-        } else {
-            // 連続録音モード: 常に録音中として扱う
-            this.lastSpeechTime = Date.now();
-        }
-
-        // Log buffer usage periodically
-        if (Math.random() < AUDIO_CONSTANTS.BUFFER_STATS_LOG_PROBABILITY) { // Log periodically
-            const stats = this.audioRingBuffer.getStats();
-            if (stats.percentage > AUDIO_CONSTANTS.BUFFER_WARNING_THRESHOLD) {
-                this.logger?.warn(`Audio buffer usage high: ${stats.percentage.toFixed(1)}%`);
+        if (this.options.useVAD && this.vadProcessor) {
+            const result = this.vadProcessor.process(audioData, this.sampleRate, this.options.autoStopSilenceDuration);
+            if (result === 'stop') this.requestAutoStop('vad-auto');
+            else if (result) {
+                this.visualizer?.setVADStatus(result);
+                this.options.onVADStatusChange(result);
             }
         }
+
     }
 
-    private combineAudioData(arrays: Float32Array[]): Float32Array {
-        const totalLength = arrays.reduce((sum, arr) => sum + arr.length, 0);
-        const result = new Float32Array(totalLength);
-        let offset = 0;
-
-        for (const arr of arrays) {
-            result.set(arr, offset);
-            offset += arr.length;
+    private requestAutoStop(reason: 'max-duration' | 'vad-auto'): void {
+        if (!this.isRecording) return;
+        const track = this.stream?.getAudioTracks()[0];
+        if (!track || track.muted || track.readyState !== 'live') {
+            this.options.onFailure();
+            return;
         }
-
-        return result;
+        this.options.onAutoStop(reason);
     }
 
-    private handleSpeechDetected(): void {
-        this.lastSpeechTime = Date.now();
-
-        if (this.silenceTimer) {
-            window.clearTimeout(this.silenceTimer);
-            this.silenceTimer = null;
-        }
-
-        if (this.visualizer) {
-            this.visualizer.setVADStatus('speech');
-        }
-
-        if (this.options.useVAD) {
-            this.options.onVADStatusChange('speech');
-        }
+    recoverAudio(): Blob {
+        return new Blob(this.chunks, { type: 'audio/webm' });
     }
 
-    private handleSilenceDetected(): void {
-        if (this.visualizer) {
-            this.visualizer.setVADStatus('silence');
-        }
-
-        if (this.options.useVAD) {
-            this.options.onVADStatusChange('silence');
-        }
-
-        // Check if we should auto-stop due to silence (only in VAD mode)
-        if (this.options.useVAD && this.lastSpeechTime > 0 && !this.silenceTimer) {
-            const autoStopDuration = this.options.autoStopSilenceDuration ?? DEFAULT_AUDIO_SETTINGS.autoStopSilenceDuration;
-            this.silenceTimer = window.setTimeout(() => {
-                if (!this.isRecording) {
-                    return;
-                }
-                void this.stopRecording()
-                    .then((audioBlob) => {
-                        if (audioBlob && this.options.onSpeechEnd) {
-                            this.options.onSpeechEnd(audioBlob);
-                        }
-                    })
-                    .catch(error => {
-                        this.logger?.error('Failed to stop recording after silence detection', error);
-                    });
-            }, this.options.useVAD ? autoStopDuration : 0);
-        }
-    }
-
-    async stopRecording(): Promise<Blob | null> {
-        this.throwIfDisposed();
-        if (!this.isRecording) {
-            return null;
-        }
+    stopRecording(): Promise<Blob | null> {
+        if (this.stopping) return this.stopping;
         const recorder = this.mediaRecorder;
-        if (!recorder) {
-            return null;
-        }
-
-        // Clear maximum recording timer
-        if (this.maxRecordingTimer) {
-            window.clearTimeout(this.maxRecordingTimer);
-            this.maxRecordingTimer = null;
-        }
-
-        // Log recording session end
-        if (this.recordingStartTime) {
-            const duration = (Date.now() - this.recordingStartTime) / 1000;
-            this.logger?.info('Recording session ended', {
-                duration: duration.toFixed(1),
-                chunksCount: this.chunks.length,
-                totalAudioData: this.continuousAudioData.length
-            });
-        }
-
+        if (!this.isRecording || !recorder || this.isDisposed) return Promise.resolve(null);
         this.isRecording = false;
-
-        return new Promise((resolve) => {
-            recorder.onstop = () => {
-                const audioBlob = new Blob(this.chunks, { type: 'audio/webm' });
-
-                this.cleanup();
-
-                // Do not call onSpeechEnd here - it will be called by specific stop handlers
-
-                resolve(audioBlob);
+        this.stopping = new Promise<Blob | null>((resolve, reject) => {
+            // Inactive can precede the last dataavailable event. Allow it to drain.
+            const timer = window.setTimeout(() => reject(new Error('Recorder did not stop')),
+                recorder.state === 'inactive' ? 500 : 5000);
+            this.cancelStop = () => {
+                window.clearTimeout(timer);
+                resolve(null);
             };
-
-            recorder.stop();
+            recorder.onstop = () => {
+                window.clearTimeout(timer);
+                resolve(this.recoverAudio());
+            };
+            // An error can be followed by a final dataavailable and stop event.
+            recorder.onerror = () => this.options.onFailure();
+            try {
+                if (this.stopped) {
+                    window.clearTimeout(timer);
+                    resolve(this.recoverAudio());
+                } else if (recorder.state !== 'inactive') {
+                    recorder.stop();
+                }
+            } catch (error) {
+                window.clearTimeout(timer);
+                reject(error instanceof Error ? error : new Error("Recorder failed"));
+            } finally {
+                this.stream?.getTracks().forEach(track => track.stop());
+                this.stream = null;
+            }
         });
+        return this.stopping;
     }
 
     private cleanup(): void {
-        if (this.silenceTimer) {
-            window.clearTimeout(this.silenceTimer);
-            this.silenceTimer = null;
+        this.isRecording = false;
+        this.cancelStop?.();
+        this.cancelStop = undefined;
+        if (this.mediaRecorder) {
+            this.mediaRecorder.ondataavailable = null;
+            this.mediaRecorder.onerror = null;
+            this.mediaRecorder.onstop = null;
+            try {
+                if (this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop();
+            } catch {
+                // The input track may have ended while disposing the recorder.
+            }
+            this.mediaRecorder = null;
         }
-
         if (this.maxRecordingTimer) {
             window.clearTimeout(this.maxRecordingTimer);
             this.maxRecordingTimer = null;
@@ -590,6 +523,7 @@ export class AudioRecorder extends Disposable {
             if (this.workletNode.port) {
                 this.workletNode.port.onmessage = null;
             }
+            this.workletNode.removeEventListener('processorerror', this.onProcessorError);
             this.workletNode.port.postMessage({ type: 'stop' });
             this.workletNode.disconnect();
             this.workletNode = null;
@@ -637,9 +571,6 @@ export class AudioRecorder extends Disposable {
         }
 
         this.chunks = [];
-        this.continuousAudioData = [];
-        this.lastSpeechTime = 0;
-        this.audioRingBuffer.clear();
         this.microphoneReady = false;
         this.audioDataReceived = false;
     }
@@ -658,9 +589,6 @@ export class AudioRecorder extends Disposable {
         }
     }
 
-    /**
-     * Disposableパターンの実装
-     */
     protected onDispose(): void {
         this.cleanup();
 
@@ -670,6 +598,7 @@ export class AudioRecorder extends Disposable {
         }
 
         if (this.audioContext) {
+            this.audioContext.onstatechange = null;
             void this.audioContext.close().catch(error => {
                 this.logger?.warn('Failed to close AudioContext cleanly', error);
             });
@@ -687,21 +616,10 @@ export class AudioRecorder extends Disposable {
             this.vadProcessor = null;
         }
 
-        // Dispose all registered disposables
-        this.disposables.dispose();
     }
 
-    /**
-     * 互換性のためのdestroyメソッド
-     * @deprecated dispose()を使用してください
-     */
+    /** @deprecated Use dispose() instead. */
     destroy(): void {
         this.dispose();
-    }
-
-    setAutoStopDuration(duration: number): void {
-        if (this.options.useVAD) {
-            this.options.autoStopSilenceDuration = duration;
-        }
     }
 }

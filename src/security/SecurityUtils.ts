@@ -80,6 +80,8 @@ export class SecurityUtils {
                 return { valid: true };
             } else if (status === 401) {
                 return { valid: false, error: i18n.t('error.api.unauthorized') };
+            } else if (status === 403) {
+                return { valid: false, error: i18n.t('session.forbidden') };
             } else if (status === 429) {
                 return { valid: false, error: i18n.t('error.api.rateLimited') };
             } else {

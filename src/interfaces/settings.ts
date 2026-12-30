@@ -1,43 +1,45 @@
+import { DEFAULT_AUDIO_SETTINGS, DEFAULT_TRANSCRIPTION_SETTINGS } from '../config/defaults';
 import { Locale } from './i18n';
 import { SimpleCorrectionDictionary } from './transcription';
-import { LogLevel } from '../utils';
+import { LogLevel } from '../utils/Logger';
+
+export type TranscriptOption = 'lineBreakBetweenRecordings' | 'enableTranscriptionCorrection';
 
 export interface VoiceInputSettings {
     openaiApiKey: string;
-    enableTranscriptionCorrection: boolean; // 文字起こし補正を有効化（辞書補正）
-    transcriptionModel: 'gpt-4o-transcribe' | 'gpt-4o-mini-transcribe';
-    vadMode: 'server' | 'local' | 'disabled';
-    // 録音設定
-    maxRecordingSeconds: number; // 最大録音時間（秒）
-    // 言語設定
-    transcriptionLanguage: 'ja' | 'en' | 'zh' | 'ko'; // 音声認識言語
-    pluginLanguage: Locale; // プラグインUI表示の言語
+    enableTranscriptionCorrection: boolean;
+    lineBreakBetweenRecordings: boolean;
+    transcriptionModel: 'gpt-transcribe';
+    draftMigrated?: boolean;
+    vadMode: 'local' | 'disabled';
+    vadMigrated: boolean;
+    autoStopSilenceDuration: number;
+    maxRecordingSeconds: number;
+    transcriptionLanguage: 'ja' | 'en' | 'zh' | 'ko';
+    pluginLanguage: Locale;
     customDictionary: SimpleCorrectionDictionary;
-    // デバッグ設定
-    debugMode: boolean; // デバッグモード
-    logLevel: LogLevel; // ログレベル
-    // 高度設定
+    debugMode: boolean;
+    logLevel: LogLevel;
     advanced: {
-        languageLinkingEnabled: boolean; // UI言語と認識言語を連動する（デフォルト: true）
-        transcriptionLanguage?: 'ja' | 'en' | 'zh' | 'ko'; // 独立した音声認識言語設定
+        languageLinkingEnabled: boolean;
+        transcriptionLanguage?: 'ja' | 'en' | 'zh' | 'ko';
     };
 }
 
 export const DEFAULT_SETTINGS: VoiceInputSettings = {
     openaiApiKey: '',
-    enableTranscriptionCorrection: true,  // デフォルトで補正を有効化
-    transcriptionModel: 'gpt-4o-transcribe',
-    // 録音設定
-    maxRecordingSeconds: 300, // 5分（300秒）
-    // 言語設定
-    transcriptionLanguage: 'en', // 初期値（実際は起動時に環境ロケールへ移行）
-    pluginLanguage: 'en', // 初期値、実際はObsidianの設定に従う
+    enableTranscriptionCorrection: true,
+    lineBreakBetweenRecordings: DEFAULT_TRANSCRIPTION_SETTINGS.lineBreakBetweenRecordings,
+    transcriptionModel: 'gpt-transcribe',
+    maxRecordingSeconds: 300,
+    transcriptionLanguage: 'en',
+    pluginLanguage: 'en',
     vadMode: 'disabled',
+    vadMigrated: true,
+    autoStopSilenceDuration: DEFAULT_AUDIO_SETTINGS.autoStopSilenceDuration,
     customDictionary: { definiteCorrections: [] },
-    // デバッグ設定
-    debugMode: false, // 本番環境ではデフォルトでオフ
-    logLevel: LogLevel.INFO, // 通常レベル
-    // 高度設定
+    debugMode: false,
+    logLevel: LogLevel.INFO,
     advanced: {
         languageLinkingEnabled: true,
         transcriptionLanguage: 'en'

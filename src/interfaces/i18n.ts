@@ -1,28 +1,37 @@
-/**
- * 国際化（i18n）関連のインターフェース定義
- *
- * CLAUDE.md の哲学に従った実装:
- * - 型安全性: すべての翻訳キーを型で定義
- * - 拡張性: 新しい言語の追加が容易
- * - 一貫性: プラグイン全体で統一されたi18n使用
- */
-
-/**
- * サポートする言語コード
- */
 export const SUPPORTED_LOCALES = ['ja', 'en', 'zh', 'ko'] as const;
 export type Locale = typeof SUPPORTED_LOCALES[number];
 
-/**
- * デフォルト言語
- */
 export const DEFAULT_LOCALE: Locale = 'ja';
 
-/**
- * 翻訳リソースの型定義
- * ネストされたオブジェクト構造をサポート
- */
 export type TranslationResource = {
+  session: {
+    clearFailed: string;
+    interrupted: string;
+    pending: string;
+    invalidDictionary: string;
+    keySaveFailed: string;
+    optionSaveFailed: string;
+    chooseNote: string;
+    focusFailed: string;
+    settingsUnavailable: string;
+    forbidden: string;
+    removeKey: string;
+    temporaryKey: string;
+    lockedKey: string;
+    legacy: string;
+    restore: string;
+    discard: string;
+    readError: string;
+    writeError: string;
+    retry: string;
+    send: string;
+    closed: string;
+    failed: string;
+    keyChanged: string;
+    editMode: string;
+    insertFailed: string;
+    openFailed: string;
+  },
   error: {
     api: {
       noKey: string;
@@ -115,16 +124,15 @@ export type TranslationResource = {
       noTextToInsert: string;
       noTextToClear: string;
       noTextToCleanup: string;
-      noEditorFound: string;
       enterApiKey: string;
       serviceInitFailed: string;
       audioTooShort: string;
       noAudioDetected: string;
-      localVadMissing: string;
+      vadMigration: string;
+      vadFailed: string;
     };
     error: {
       clipboardFailed: string;
-      noteCreateFailed: string;
       apiKeyInvalid: string;
       testError: string;
       cleanupFailed: string;
@@ -174,18 +182,12 @@ export type TranslationResource = {
     settings: {
       apiKey: string;
       apiKeyDesc: string;
-      aiPostProcessing: string;
-      aiPostProcessingDesc: string;
-      transcriptionCorrection: string;
-      transcriptionCorrectionDesc: string;
-      transcriptionModel: string;
-      transcriptionModelDesc: string;
+      lineBreak: string;
+      lineBreakDesc: string;
+      dictionaryCorrection: string;
+      dictionaryCorrectionDesc: string;
       maxRecordingDuration: string;
       maxRecordingDurationDesc: string;
-      language: string;
-      languageDesc: string;
-      transcriptionLanguage: string;
-      transcriptionLanguageDesc: string;
       pluginLanguage: string;
       pluginLanguageDesc: string;
       // Advanced settings
@@ -200,31 +202,15 @@ export type TranslationResource = {
       dictionaryImportExportDesc: string;
       vadMode: string;
       vadModeDesc: string;
-      vadModeLocalMissing: string;
-      vadModeLocalAvailable: string;
-      vadModeDisabledDesc: string;
-      vadModeSummaryServer: string;
-      vadModeSummaryLocal: string;
-      vadModeInstallButton: string;
-      vadModeInstallDesc: string;
-      vadModeInstallLinkLabel: string;
-      vadModeInstallInvalidName: string;
-      vadModeInstallInvalidType: string;
-      vadModeInstallSuccess: string;
-      vadModeInstallWriteError: string;
-      vadModeInstallJsMissing: string;
+      silenceValue: string;
+      silenceOff: string;
     };
     options: {
-      modelMini: string;
-      modelFull: string;
       languageAuto: string;
       languageJa: string;
       languageEn: string;
       languageZh: string;
       languageKo: string;
-      vadServer: string;
-      vadLocal: string;
-      vadDisabled: string;
     };
     tooltips: {
       copy: string;
@@ -246,51 +232,21 @@ export type TranslationResource = {
   };
 };
 
-/**
- * 翻訳キーのパス型
- * ドット記法でネストされたキーにアクセス
- */
+/** Resolve nested translations using dot-separated keys. */
 export type TranslationKey = string;
 
-/**
- * i18nサービスのインターフェース
- */
 export interface I18nService {
-  /**
-   * 現在の言語を取得
-   */
   getCurrentLocale(): Locale;
 
-  /**
-   * 言語を設定
-   * @param locale 設定する言語コード
-   */
   setLocale(locale: Locale): void;
 
-  /**
-   * 翻訳を取得
-   * @param key 翻訳キー（ドット記法）
-   * @param params パラメータ置換用のオブジェクト
-   */
   t(key: TranslationKey, params?: Record<string, string | number>): string;
 
-  /**
-   * 利用可能な言語のリストを取得
-   */
   getAvailableLocales(): readonly Locale[];
 
-  /**
-   * 言語変更時のコールバックを登録
-   */
   onLocaleChange(callback: (locale: Locale) => void): void;
 
-  /**
-   * 言語変更時のコールバックを解除
-   */
   offLocaleChange(callback: (locale: Locale) => void): void;
 }
 
-/**
- * 翻訳関数の型
- */
 export type TranslateFunction = (key: TranslationKey, params?: Record<string, string | number>) => string;

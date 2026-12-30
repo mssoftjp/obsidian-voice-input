@@ -72,10 +72,10 @@ function copyToBuildDir(targetDir, targetName) {
         fs.copyFileSync(stylesSrcPath, stylesDestPath);
         console.log(`  ✅ styles.css (from src/styles/voice-input.css)`);
     } else {
-        console.log(`  ⚠️  styles.css (optional, not found)`);
+        throw new Error('Missing src/styles/voice-input.css');
     }
     
-    // Ensure release bundle does not ship local VAD assets
+    // Remove stale standalone VAD assets from previous builds
     ['fvad.js', 'fvad.wasm'].forEach(file => {
         const targetPath = path.join(targetDir, file);
         if (fs.existsSync(targetPath)) {
@@ -83,7 +83,7 @@ function copyToBuildDir(targetDir, targetName) {
             console.log(`  🧹 removed local VAD asset: ${file}`);
         }
     });
-    console.log('  • Local VAD assets are excluded from release bundles');
+    console.log('  • WebRTC VAD is embedded in main.js');
 
     // Copy license files (best practice to ship with distribution)
     const licenseFiles = ['LICENSE', 'THIRD_PARTY_LICENSES.md'];
@@ -94,8 +94,7 @@ function copyToBuildDir(targetDir, targetName) {
             fs.copyFileSync(srcPath, destPath);
             console.log(`  ✅ ${file}`);
         } else {
-            // Non-fatal if missing
-            console.log(`  ⚠️  ${file} (optional, not found)`);
+            throw new Error(`Missing license file: ${file}`);
         }
     });
 }
@@ -160,4 +159,4 @@ console.log(`📁 Build output:`);
 console.log(`   - Timestamped: build/${timestamp}/ (${(mainJsSize / 1024).toFixed(2)} KB)`);
 console.log(`   - Latest: build/latest/ (${(mainJsSizeLatest / 1024).toFixed(2)} KB)`);
 console.log(`\n📚 Build history: ${currentBuilds.length} builds kept`);
-console.log(`\n💡 Tip: Use 'npm run deploy' to deploy to Obsidian vaults`);
+console.log('Run npm run check:artifacts before distributing main.js, manifest.json and styles.css.');

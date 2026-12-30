@@ -1,10 +1,10 @@
 {
   "name": "voice-input",
-  "version": "0.9.5",
+  "version": "0.10.0",
   "description": "Voice input plugin for Obsidian with accurate transcription",
   "main": "main.js",
   "engines": {
-    "node": ">=22"
+    "node": "^22.13.0 || >=24"
   },
   "scripts": {
     "dev": "node esbuild.config.mjs",
@@ -16,9 +16,10 @@
     "deploy:quick": "npm run deploy-local",
     "check": "npm run lint && npm run build",
     "check:artifacts": "node scripts/check-artifacts.mjs",
-    "check:prepr": "npm run lint && npm test && npm run build-plugin && npm run check:artifacts",
-    "lint": "eslint src manifest.json --ext .ts --max-warnings=0",
-    "lint:fix": "eslint src manifest.json --ext .ts --fix --max-warnings=0",
+    "check:types": "tsc -p tsconfig.test.json --noEmit --skipLibCheck",
+    "check:prepr": "npm run lint && npm run check:types && npm test && npm run build-plugin && npm run check:artifacts",
+    "lint": "eslint src manifest.json LICENSE --ext .ts --max-warnings=0",
+    "lint:fix": "eslint src manifest.json LICENSE --ext .ts --fix --max-warnings=0",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
@@ -29,30 +30,33 @@
     "plugin",
     "voice",
     "transcription",
-    "gpt-4o"
+    "gpt-transcribe"
   ],
   "author": "Musashino Software",
   "license": "MIT",
   "devDependencies": {
-    "@eslint/js": "9.39.2",
-    "@eslint/json": "0.14.0",
     "@types/jest": "30.0.0",
-    "@types/node": "^16.11.6",
-    "@typescript-eslint/eslint-plugin": "^8.46.3",
-    "@typescript-eslint/parser": "^8.46.3",
-    "esbuild": "0.17.3",
-    "eslint": "9.39.2",
-    "eslint-plugin-obsidianmd": "0.3.0",
+    "@types/node": "^22.19.1",
+    "@typescript-eslint/eslint-plugin": "^8.79.0",
+    "@typescript-eslint/parser": "^8.79.0",
+    "esbuild": "0.28.2",
+    "eslint": "9.39.4",
+    "eslint-plugin-obsidianmd": "0.6.0",
     "globals": "16.5.0",
-    "jest": "30.0.5",
-    "jest-environment-jsdom": "^30.0.5",
-    "obsidian": "1.8.7",
-    "ts-jest": "29.4.0",
+    "jest": "30.5.2",
+    "jest-environment-jsdom": "30.5.2",
+    "obsidian": "1.16.0",
+    "ts-jest": "29.4.16",
     "tslib": "^2.6.2",
     "typescript": "^5.5.4",
-    "typescript-eslint": "^8.46.3"
+    "typescript-eslint": "^8.79.0"
   },
   "dependencies": {
-    "@echogarden/fvad-wasm": "^0.2.0"
+    "@echogarden/fvad-wasm": "0.2.0"
+  },
+  "overrides": {
+    "glob": "15.0.20",
+    "minimatch@>=7 <12": "11.0.31",
+    "parse5": "8.1.1"
   }
 }

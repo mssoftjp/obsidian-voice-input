@@ -158,30 +158,8 @@ describe('TranscriptionService Multilingual Dictionary Correction Integration', 
         });
     });
 
-    describe('Model update compatibility', () => {
-        it('should maintain dictionary correction functionality across model changes', async () => {
-            const corrector = service.getCorrector();
-            
-            // Test with initial model
-            let result = await corrector.correct('AI uses GPT technology');
-            expect(result).toContain('artificial intelligence');
-            expect(result).toContain('Generative Pre-trained Transformer');
-            
-            // Change model
-            service.setModel('gpt-4o-mini-transcribe');
-            
-            // Dictionary corrections should still work
-            result = await corrector.correct('AI uses GPT technology');
-            expect(result).toContain('artificial intelligence');
-            expect(result).toContain('Generative Pre-trained Transformer');
-            
-            // Change to other model
-            service.setModel('gpt-4o-transcribe');
-            
-            // Dictionary corrections should still work
-            result = await corrector.correct('AI uses GPT technology');
-            expect(result).toContain('artificial intelligence');
-            expect(result).toContain('Generative Pre-trained Transformer');
-        });
+    test('estimates audio minutes at the gpt-transcribe rate', () => {
+        expect(service.estimateCost(30)).toBeCloseTo(0.00225, 6);
+        expect(service.estimateCost(600)).toBeCloseTo(0.045, 6);
     });
 });

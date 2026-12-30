@@ -1,45 +1,16 @@
-import { App, normalizePath } from 'obsidian';
-import { FILE_CONSTANTS } from '../config';
+import { normalizePath, type DataAdapter } from 'obsidian';
 
-const FVAD_WASM = 'fvad.wasm';
-
-function getPluginBasePath(app: App): string {
-    return normalizePath(`${app.vault.configDir}/plugins/${FILE_CONSTANTS.PLUGIN_ID}`);
-}
-
-function getPluginAssetPath(app: App, fileName: string): string {
-    return normalizePath(`${getPluginBasePath(app)}/${fileName}`);
-}
-
-export async function hasLocalVadAssets(app: App): Promise<boolean> {
-    const adapter = app.vault.adapter;
-
-    const baseDir = getPluginBasePath(app);
-    const wasmCandidates = [
-        getPluginAssetPath(app, FVAD_WASM),
-        normalizePath(`${baseDir}/node_modules/@echogarden/fvad-wasm/${FVAD_WASM}`)
-    ];
-
-    return existsInCandidates(adapter, wasmCandidates);
-}
-
-export function getLocalVadInstructionsPath(app: App): string {
-    return getPluginBasePath(app);
-}
-
-export function getLocalVadAssetPath(app: App, fileName: string): string {
-    return getPluginAssetPath(app, fileName);
-}
-
-async function existsInCandidates(adapter: App['vault']['adapter'], paths: string[]): Promise<boolean> {
-    for (const candidate of paths) {
-        try {
-            if (await adapter.exists(candidate)) {
-                return true;
-            }
-        } catch {
-            // Ignore individual errors and continue checking other candidates
-        }
+// Compare legacy bytes once during migration. Never execute or replace the file.
+export async function hadLocalVad(adapter: DataAdapter, directory: string): Promise<boolean> {
+    try {
+        const path = normalizePath(directory + '/fvad.wasm');
+        const file = await adapter.stat(path);
+        if (file?.type !== 'file') return false;
+        const { default: bundled } = await import('@echogarden/fvad-wasm/fvad.wasm');
+        if (file.size !== bundled.length) return false;
+        const installed = new Uint8Array(await adapter.readBinary(path));
+        return installed.length === bundled.length && bundled.every((byte, i) => installed[i] === byte);
+    } catch {
+        return false;
     }
-    return false;
 }

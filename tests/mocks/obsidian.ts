@@ -45,3 +45,45 @@ export class ItemView {
 export class WorkspaceLeaf {
   // Mock workspace leaf
 }
+
+export class PluginSettingTab {}
+export class MarkdownView {}
+export class Modal {}
+export class Notice {}
+export const setIcon = jest.fn();
+
+export class ToggleComponent {
+  readonly toggleEl = document.createElement('label');
+  private readonly input = document.createElement('input');
+  private change?: (value: boolean) => void;
+
+  constructor(container: HTMLElement) {
+    this.toggleEl.className = 'checkbox-container';
+    this.toggleEl.tabIndex = 0;
+    this.input.type = 'checkbox';
+    this.input.tabIndex = -1;
+    this.input.onchange = () => this.change?.(this.input.checked);
+    this.toggleEl.appendChild(this.input);
+    container.appendChild(this.toggleEl);
+  }
+
+  setTooltip(text: string) {
+    this.toggleEl.setAttribute('aria-label', text);
+    return this;
+  }
+
+  setValue(value: boolean) {
+    this.input.checked = value;
+    this.change?.(value);
+    return this;
+  }
+
+  onChange(change: (value: boolean) => void) {
+    this.change = change;
+    return this;
+  }
+}
+
+export const requireApiVersion = jest.fn((_version: string) => true);
+export const normalizePath = (path: string) => path.replace(/\/{2,}/gu, '/');
+export const requestUrl = jest.fn();

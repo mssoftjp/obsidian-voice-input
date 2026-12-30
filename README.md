@@ -1,202 +1,96 @@
-# Voice Input Plugin for Obsidian
+# Voice Input for Obsidian
 
-Capture notes with high-accuracy multilingual voice input using OpenAI Speech-to-Text. Uses GPT-4o Audio Transcriptions (with tuned prompts for ja/en/zh/ko) and inserts into your notes with one click or push-to-talk.
+Dictate notes in Japanese, English, Chinese or Korean. Voice Input records on the desktop and sends the recording to OpenAI for transcription when you stop.
 
-## Features
+[日本語](#日本語)
 
-- One‑click recording: start/stop from a microphone ribbon icon
-- Push‑to‑talk: long‑press to record, release to stop
-- Model selection: GPT‑4o Transcribe or GPT‑4o mini Transcribe
-- Language separation: independent UI language and voice recognition language settings
-- Language linking: voice recognition follows the UI locale (ja/en/zh/ko) with optional overrides
-- AI post‑processing: optional dictionary-based cleanup (applied to all languages when enabled)
-- Quick controls in view: copy/clear/insert at caret/append to end
-- Auto‑save drafts: periodic and on blur, automatic restore
-- Multilingual support: Japanese, English, Chinese, Korean interface languages
-- Voice activity detection modes: Off by default for maximum accuracy. Optional server-side chunking or local auto‑stop (requires fvad.wasm, installed manually)
+[Changelog](CHANGELOG.md)
 
-## Requirements
+## Installation
 
-- OpenAI API key (Audio Transcriptions)
-- Internet connectivity
-- Obsidian desktop (Windows/macOS). This plugin is desktop‑only.
+Use Obsidian desktop 1.8.0 or later with a microphone, an internet connection and an OpenAI API account with billing and transcription access. Install the community plugin or copy `main.js`, `manifest.json` and `styles.css` from the release into your vault’s plugin directory (normally `.obsidian/plugins/voice-input/`). Restart Obsidian and enable Voice Input, then enter your API key in the plugin settings.
 
-Note: OpenAI usage is billed by API.
+Voice Input uses OpenAI’s `gpt-transcribe` model. OpenAI bills for transcription at its current rate, [about $0.0045 per minute](https://developers.openai.com/api/docs/models/gpt-transcribe). The connection test checks access to the model list. Transcription permissions and credits are checked when you send audio.
 
-## Installation (manual)
+### Upgrading from 0.9.5
 
-1. Download the latest assets from Releases.
-2. Copy `main.js`, `manifest.json`, and `styles.css` into `<vault>/.obsidian/plugins/voice-input/`.
-3. Restart Obsidian and enable the plugin.
+- OpenAI plans to [retire `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` on February 26, 2027](https://developers.openai.com/api/docs/deprecations). Both settings switch automatically to `gpt-transcribe`, so the model selector is gone. If you used `gpt-4o-mini-transcribe`, the estimated cost per minute increases.
+- The old server-side voice detection setting had no effect and migrates to Off.
+- If the plugin finds a draft from an earlier version, choose whether to restore it or permanently discard it.
 
-Compatibility: requires Obsidian 1.8.0 or later (per `minAppVersion`).
+## Recording and editing
 
-Release assets: the plugin only needs `main.js`, `manifest.json`, and `styles.css` from the release bundle. Optional local VAD files are user-provided and are not included in releases.
+1. Click the microphone icon in the ribbon or run the **Open view** command (`open-view`).
+2. Click **Start voice input** to begin and click again to stop and send. For push-to-talk, hold the button and release to send. Releasing during microphone setup cancels the start. **Cancel** discards a recording without sending it.
+3. Edit the text, copy it, insert it at the caret or append it to the end. Insertion uses the current or last focused open Markdown note. Switch a reading view to editing mode first, or select a note if the target is ambiguous. With no Markdown note open, the plugin creates a timestamped `Voice-Memo-*.md` note. Successful insertion clears the inserted text from the draft.
+4. Closing the view during recording stops the microphone. Reopen the view to send or discard the audio. Previously submitted recordings finish in order, even with the view closed. A failed recording blocks the queue until you retry or discard it. A timeout can occur after OpenAI receives the audio, so retrying could incur a second charge. The plugin never retries automatically.
 
-Local VAD (optional): this plugin does not ship the WebAssembly file. If you want local VAD auto‑stop, download `fvad.wasm` from the fvad‑wasm project and place it in the same plugin folder, or use the “Choose fvad.wasm…” button in Settings → Voice Activity Detection to copy it. The plugin reads this local file from the installed plugin folder. No external network requests are made for local VAD. Local VAD is desktop‑only.
+**Line break** and **Dictionary correction** are next to the gear icon and in settings. By default, a blank line separates recordings in the draft. Turn off **Line break** to join the text without adding spaces or line breaks. This leaves existing text and the spacing used by **Append to end** unchanged. Dictionary corrections run on your device.
 
-## Commands
+The recognition language follows the plugin’s display language by default. Turn off linking in settings to choose a different language. Each recording uses the language, line break and dictionary settings in effect when it starts. The maximum recording duration defaults to 5 minutes and can be set from 30 seconds to 10 minutes.
 
-- Open Voice Input (`open-view`): opens the Voice Input view. Assign a hotkey from Obsidian’s Settings → Hotkeys if desired.
+The **Stop automatically on silence** slider defaults to **0 seconds (off)**. Choose a pause from 0.5 to 30 seconds in half-second steps. Once you’ve spoken, a pause of that length stops the recording and sends the audio to OpenAI. Changes apply to the next recording. The recording limit still applies. Push-to-talk ignores pauses until you release the button or reach the limit.
 
-## Usage
+WebRTC voice activity detection is built into the plugin and runs on your device, with no separate download required. During migration, automatic stopping stays enabled only if the previously enabled `fvad.wasm` matches the bundled version. The old file is never executed or removed. If you sync plugin settings, the migration result can apply to other devices too.
 
-1) Open the view
-- Click the microphone ribbon icon, or run “Open Voice Input”.
+## Privacy and recovery
 
-2) Record
-- Click “Start Voice Input” to toggle recording, or use push‑to‑talk: long‑press the record button (starts after a short threshold), release to stop.
+- Audio stays in memory until processed or discarded. Disabling the plugin or exiting Obsidian discards pending audio. An upload already in progress cannot be withdrawn.
+- Audio and the language hint go to `https://api.openai.com/v1/audio/transcriptions`. The connection test calls `https://api.openai.com/v1/models`. Both use authenticated HTTPS through Obsidian. See [OpenAI API data controls](https://developers.openai.com/api/docs/guides/your-data). The plugin sends no telemetry or ads.
+- A plain text draft is saved in the plugin directory as `draft.txt` after edits and on blur. Clearing it removes the file. On Obsidian 1.8.7 or later, if deletion fails, a vault-local marker records the pending deletion without copying the text, so you can retry or restore the file on reopening. On older versions, retry before closing to avoid reopening a stale draft. If a save fails, copy the text or retry before exiting. Sync or backup tools may copy this file and plugin settings.
+- New keys are saved using OS-backed Electron safeStorage when available. Otherwise the new key lasts only until the plugin unloads, and any earlier saved key remains in place. Older obfuscated or plain keys remain readable. Re-enter them on a supported system to encrypt them. Use the remove button to delete a saved key, including one that cannot be decrypted on this device.
+- Only the Copy button writes to the clipboard. Insertion failures leave the draft available.
 
-3) Use the result
-- Copy, Insert at caret, or Append to end of the active note. Clear resets the area.
+## Build and verify
 
-Tip: A settings gear in the view header opens the plugin’s settings.
+Use Node.js 22.13 or later in the 22.x line, or Node.js 24 or later. From a clean checkout, run the following commands.
 
-## Settings
+```sh
+npm ci --ignore-scripts
+npm audit --audit-level=high
+npm run check:prepr
+```
 
-- OpenAI API Key: stored locally (encrypted at rest)
-- Transcription Model: `gpt-4o-transcribe` or `gpt-4o-mini-transcribe`
-- **Transcription Language**: Japanese/English/Chinese/Korean (defaults to the UI language when linking is enabled; advanced settings let you override per language)
-- AI Post‑processing: enable dictionary‑based cleanup (applied to all languages when enabled)
-- Maximum Recording Duration: slider (default 5 min)
-- Plugin Language: Japanese/English/Chinese/Korean (controls UI display only, auto-detected from Obsidian, adjustable)
-- Voice Activity Detection: choose Off (default, most accurate), Server (faster turnaround via upstream silence trimming), or Local (desktop auto‑stop; requires `fvad.wasm` installed manually)
+The checks run lint, TypeScript, tests, a production build and a local detector smoke test. The installable files are `main.js`, `manifest.json` and `styles.css` in `build/latest/`. No vault, microphone or API key is needed. The local deployment and unused-code analysis commands rely on optional maintainer scripts outside the distribution.
 
-### Drafts and sync
+## 日本語
 
-- The plugin periodically auto‑saves your in‑progress text as a draft under `<vault>/.obsidian/plugins/voice-input/draft.txt` and restores it when you reopen the view.
-- Drafts are device‑local and are not synchronized by Obsidian Sync or other services. If you clear the text area, the draft is removed.
+Voice Inputは、日本語、英語、中国語、韓国語の音声をObsidianで録音し、停止後にOpenAIで文字起こしするデスクトップ用プラグインです。
 
-## Security & Privacy
+### インストール
 
-- Processing in memory: audio is not written to disk by the plugin.
-- Network use: recorded audio is sent over HTTPS to `https://api.openai.com/v1/audio/transcriptions` via Obsidian’s `requestUrl` for transcription. The settings connection test calls `https://api.openai.com/v1/models`. No telemetry, ads, or self-update requests are sent by the plugin.
-- Account and billing: an OpenAI API key is required, and OpenAI API usage may be billed by OpenAI.
-- API key storage: the API key is stored in plugin settings. When Electron SafeStorage is available, the key is encrypted with SafeStorage before saving.
-- SafeStorage fallback: if Electron SafeStorage is unavailable, the plugin stores the key with a lightweight XOR/Base64 obfuscation fallback for backward compatibility. This fallback is not equivalent to OS-backed encryption.
-- Clipboard access: the Copy button writes only the current transcription text to the system clipboard. If note creation or insertion fails, the plugin may also write that same transcription text to the clipboard as a recovery fallback. The plugin does not read from the clipboard.
-- Vault file access: drafts are saved to, loaded from, and cleared from `<vault>/.obsidian/plugins/voice-input/draft.txt` using Obsidian Vault/FileManager APIs. Insert and append actions write only to the active target note, or create a timestamped `Voice-Memo-*.md` note when no suitable note is available.
-- Local files: optional local VAD reads `fvad.wasm` from the plugin folder after you install or choose it. The release bundle does not include this WebAssembly file.
-- External links: settings may show a link to the fvad-wasm GitHub project for manual download, but the plugin does not download those files automatically.
-- Privacy policy: see [OpenAI’s Privacy Policy](https://openai.com/policies/privacy-policy/) for OpenAI API data handling.
+Obsidianデスクトップ版1.8.0以降、マイク、インターネット接続、課金設定と文字起こし権限のあるOpenAI APIアカウントが必要です。コミュニティプラグインから導入するか、リリースの`main.js`、`manifest.json`、`styles.css`をVault内のプラグインフォルダ（通常は`.obsidian/plugins/voice-input/`）に配置します。Obsidianを再起動してプラグインを有効にし、設定画面にAPIキーを入力してください。
 
-## Troubleshooting
+文字起こしにはOpenAIの`gpt-transcribe`を使用します。API利用料はOpenAIの最新料金に基づき、[目安は1分あたり約0.0045米ドル](https://developers.openai.com/api/docs/models/gpt-transcribe)です。接続テストで確認できるのはモデル一覧へのアクセスのみで、文字起こしの権限と利用残高は音声の送信時に確認されます。
 
-- Microphone not recognized: allow mic access and restart Obsidian
-- Transcription fails: verify API key, connectivity, and OpenAI credit
-- Quiet audio: move closer to the mic and reduce background noise
+### 0.9.5からの移行
 
-Third‑party licensing: see `THIRD_PARTY_LICENSES.md`.
+- OpenAIは`gpt-4o-transcribe`と`gpt-4o-mini-transcribe`の提供を[2027年2月26日に終了する予定](https://developers.openai.com/api/docs/deprecations)です。どちらを使っていた場合も`gpt-transcribe`へ自動で移行し、モデルの選択欄はなくなります。`gpt-4o-mini-transcribe`を使っていた場合は、1分あたりの料金が上がります。
+- 動作に影響していなかった従来のサーバー無音検出設定はオフへ移行します。
+- 旧版の下書きが見つかった場合は、復元するか完全に削除するかを選びます。
 
-—
+### 録音と編集
 
-# Voice Input Plugin for Obsidian（日本語）
+1. リボンのマイクアイコンか、コマンド「ビューを開く」（`open-view`）でビューを開きます。
+2. 「音声入力開始」をクリックして録音を始め、もう一度クリックすると停止して送信します。長押しで録音し、離すと送信します。マイクの準備中に離した場合は録音を取り消します。「キャンセル」は送信せずに録音を破棄します。
+3. 文字起こし結果を編集し、コピー、カーソル位置への挿入、末尾への挿入ができます。挿入先は現在または直前に選択した開いているMarkdownノートです。閲覧モードのノートは編集モードに切り替えてください。挿入先が特定できない場合はノートを先に選択します。Markdownノートを開いていない場合は日時付きの`Voice-Memo-*.md`を作成します。挿入に成功すると、挿入した分だけ下書きから消えます。
+4. 録音中にビューを閉じるとマイクが止まります。再度開いて「送信」か「破棄」を選びます。すでに送信した録音はビューを閉じた後も順番に処理されます。通信に失敗した場合は「再試行」か「破棄」を選ぶまで後続の処理を保留します。タイムアウトはOpenAI側で音声を受信した後に起きる場合があり、再試行で重複課金される可能性があるため、自動再試行はしません。
 
-高精度な多言語音声認識でメモを作成できるプラグインです。OpenAI GPT‑4o Audio Transcriptions を利用し、日・英・中・韓向けに調整したプロンプトで文字起こしを行います。
+「改行」と「辞書補正」は歯車アイコンの左側か、設定画面で切り替えられます。「改行」は初期設定でオンです。下書きでは録音ごとに空行が1行入ります。オフにすると改行や空白を加えずに続けて入力します。入力済みの文章や「末尾に挿入」でノートに追加する際の区切りは変わりません。辞書補正は端末内で行います。
 
-## 機能
+認識言語は初期設定でプラグインの表示言語に連動します。設定画面で連動をオフにすると別の言語を指定できます。認識言語、改行、辞書補正には録音開始時の設定を使います。最大録音時間は初期値が5分で、30秒から10分まで変更できます。
 
-- ワンクリック録音（リボンのマイクアイコン）
-- プッシュトゥトーク（長押しで録音開始、離して停止）
-- モデル選択（GPT‑4o Transcribe / GPT‑4o mini Transcribe）
-- 言語設定の分離（UI言語と音声認識言語を独立設定）
-- 言語リンク（UIロケールに合わせて音声認識言語を自動追従。高度設定で個別指定も可能）
-- AI後処理（辞書ベースの補正。全言語に適用可能）
-- ビュー内のクイック操作（コピー/クリア/カーソル位置へ挿入/末尾へ追記）
-- 自動保存（定期保存とフォーカス外れ時）。再オープン時に自動復元
-- 多言語サポート（日本語、英語、中国語、韓国語のインターフェース）
-- VADモード選択（標準はオフ＝精度重視。必要に応じてサーバーVAD（応答を速めたい場合）や `fvad.wasm` を使ったローカルVAD（デスクトップの自動停止）を利用可能）
+「無音で自動停止」のスライダーは初期値が「オフ（0秒）」です。待ち時間は0.5〜30秒の範囲で0.5秒刻みに設定できます。話した後に指定した秒数だけ無音が続くと、録音を停止して音声をOpenAIに送信します。変更は次の録音から反映されます。無音での停止がオフでも「最大録音時間」は有効です。長押し中は無音で停止せず、ボタンを離すか録音上限に達すると送信します。
 
-## 必要条件
+音声検出にはプラグイン内蔵のWebRTC VADを使用し、端末内で処理します。追加のダウンロードは不要です。旧版でローカル検出を選んでいた場合は、移行時に一度だけ`fvad.wasm`を内蔵版と照合し、一致した場合のみオンで引き継ぎます。旧ファイルの実行や削除は行いません。設定を同期している場合、移行結果はほかの端末にも反映されることがあります。
 
-- OpenAI APIキー（Audio Transcriptions）
-- インターネット接続
-- Obsidianデスクトップ版（Windows/macOS）。本プラグインはデスクトップ専用です。
+### プライバシーと復旧
 
-※ OpenAI APIの利用には課金が発生します。
-
-## インストール（手動）
-
-1. Releases から最新版を取得
-2. `main.js`、`manifest.json`、`styles.css` を `<Vault>/.obsidian/plugins/voice-input/` に配置
-3. Obsidianを再起動し、プラグインを有効化
-
-リリースアセット: プラグインの実行に必要なファイルはリリースバンドル内の `main.js`、`manifest.json`、`styles.css` です。任意のローカルVADファイルはユーザーが用意するもので、リリースには含めません。
-
-ローカルVAD（任意）: 本プラグインは WebAssembly ファイルを同梱しません。ローカルVADの自動停止を使う場合、`fvad.wasm` を fvad‑wasm プロジェクトから取得して同じフォルダに配置するか、設定 → 音声区間検出 の「fvad.wasm を選択…」ボタンでコピーしてください。プラグインはインストール済みプラグインフォルダ内のこのローカルファイルを読み込みます。ローカルVADのための外部ネットワーク通信は行いません。ローカルVADはデスクトップ専用です。
-
-## コマンド
-
-- Open Voice Input（`open-view`）: 音声入力ビューを開きます。必要に応じてホットキーを割り当ててください。
-
-## 使い方
-
-1) ビューを開く
-- リボンのマイクアイコンをクリック、またはコマンドパレットから “Open Voice Input”。
-
-2) 録音
-- 「音声入力開始」でトグル録音、またはプッシュトゥトーク（ボタン長押しで短い閾値後に録音開始、指を離すと停止）。
-
-3) 結果の利用
-- コピー、カーソル位置へ挿入、末尾へ追記。クリアでテキストエリアを初期化。
-
-ヒント: ビューのヘッダにある歯車ボタンから設定を開けます。
-
-## 設定
-
-- OpenAI APIキー: ローカルに暗号化して保存
-- 文字起こしモデル: `gpt-4o-transcribe` または `gpt-4o-mini-transcribe`
-- **音声認識言語**: 日本語/英語/中国語/韓国語（既定ではUI言語にリンクし、高度設定で個別指定が可能）
-- AI後処理: 辞書ベースの補正（有効時は全言語に適用）
-- 最大録音時間: スライダー（初期値5分）
-- **プラグイン言語**: UI表示のみを制御。Obsidianの言語設定から自動検出（ja/zh/ko/en）。
-- 音声区間検出 (VAD): オフ（標準・精度重視）、サーバー（応答を速めたい場合の無音カット）、ローカル（デスクトップの自動停止。`fvad.wasm` を手動導入）から選択
-
-### ドラフトと同期
-
-- 入力途中のテキストは定期的にドラフトとして `<Vault>/.obsidian/plugins/voice-input/draft.txt` に保存され、ビュー再オープン時に復元されます。
-- ドラフトは端末ローカルの一時保存であり、Obsidian Sync 等では同期されません。テキストエリアを空にするとドラフトは削除されます。
-
-### 言語設定
-
-- **プラグイン言語**: UI表示のみを制御。Obsidianの言語設定から自動検出（ja/zh/ko/en）。
-- **音声認識言語**: 音声認識/文字起こしの言語。既定ではプラグイン言語にリンクし、高度設定で個別指定が可能。
-
-#### 初期値の決定（Obsidianロケールに基づく）
-
-- ja-* → 日本語
-- zh-* → 中国語
-- ko-* → 韓国語
-- その他 → 英語
-
-初回起動時およびリンク有効時は、このロケール判定に基づいて UI 言語と音声認識言語が同期されます。
-
-#### 言語別の処理
-
-- 日本語 (ja): 専用プロンプトを付与し、辞書補正（有効時）や言語別クリーンアップを適用
-- 中国語/英語/韓国語 (zh/en/ko): 各言語向けプロンプトとクリーニングルールを適用
-- 言語リンク有効時: UI 言語の変更に合わせてこれらの処理を自動的に切り替え
-
-## セキュリティ / プライバシー
-
-- 処理はメモリ内で行い、音声ファイルはプラグイン側でディスク保存しません。
-- ネットワーク利用: 録音した音声は文字起こしのため `https://api.openai.com/v1/audio/transcriptions` に HTTPS（Obsidian の `requestUrl` 経由）で送信されます。設定画面の接続テストでは `https://api.openai.com/v1/models` に接続します。プラグインはテレメトリ、広告、自己更新のための通信を行いません。
-- アカウントと課金: OpenAI API キーが必要です。OpenAI API の利用料金は OpenAI 側で発生する場合があります。
-- APIキー保存: APIキーはプラグイン設定に保存されます。Electron SafeStorage が利用できる場合は、SafeStorage で暗号化して保存します。
-- SafeStorage フォールバック: Electron SafeStorage が利用できない場合、後方互換性のため XOR/Base64 による軽度の難読化で保存します。この方式は OS レベルの暗号化と同等ではありません。
-- クリップボードアクセス: コピーボタンは現在の文字起こし結果だけをシステムクリップボードへ書き込みます。ノート作成や挿入に失敗した場合も、復旧用 fallback として同じ文字起こし結果をクリップボードへ書き込むことがあります。プラグインはクリップボードからの読み取りは行いません。
-- Vault ファイルアクセス: 下書きは Obsidian の Vault/FileManager API を使って `<Vault>/.obsidian/plugins/voice-input/draft.txt` に保存、読み込み、削除されます。挿入と追記は対象ノートのみに書き込み、適切なノートが見つからない場合は `Voice-Memo-*.md` 形式のノートを作成します。
-- ローカルファイル: 任意のローカルVADは、ユーザーが配置または選択した `fvad.wasm` をプラグインフォルダから読み込みます。リリースバンドルにはこの WebAssembly ファイルは含めません。
-- 外部リンク: 設定画面に fvad-wasm の GitHub プロジェクトへのリンクを表示することがありますが、プラグインが自動でこれらのファイルをダウンロードすることはありません。
-- プライバシーポリシー: OpenAI API におけるデータの扱いは [OpenAI のプライバシーポリシー](https://openai.com/policies/privacy-policy/) も参照してください。
-
-## トラブルシューティング
-
-- マイクが認識されない: マイク許可の付与、Obsidianの再起動
-- 文字起こしに失敗: APIキー、通信、OpenAIクレジット残高を確認
-- 音量が小さい/雑音が多い: マイクに近づく、静かな環境で録音
-
-サードパーティライセンスは `THIRD_PARTY_LICENSES.md` を参照してください。
+- 録音は処理または破棄するまでメモリ内にのみ保持します。プラグインの無効化やObsidianの終了で保留中の音声は消えます。すでに開始した送信は撤回できません。
+- 音声と認識言語を`https://api.openai.com/v1/audio/transcriptions`に送信します。接続テストでは`https://api.openai.com/v1/models`を利用します。どちらもObsidian経由の認証付きHTTPS通信です。[OpenAIのデータ管理](https://developers.openai.com/api/docs/guides/your-data)もご確認ください。利用状況の収集や広告配信は行いません。
+- 下書きは編集後や入力欄から離れたときにプラグインフォルダの`draft.txt`へ平文で保存し、クリアすると削除します。Obsidian 1.8.7以降で削除に失敗した場合は本文を複製せず、削除待ちの印だけを端末内にVault別に記録するため、再表示時に削除の再試行か本文の復元を選べます。1.8.6以前では古い下書きが再表示されることがあるため、終了前に削除を再試行してください。保存に失敗した場合は終了前に再試行するかコピーしてください。同期やバックアップの設定によっては下書きや設定もコピーされます。
+- 新しいAPIキーはOSの暗号化機能が使える場合に保存します。使えない場合はプラグインの終了まで有効で、以前の保存値は維持します。旧形式の難読化キーや平文キーは引き続き読み込めます。暗号化に対応した端末で再入力すると暗号化されます。復号できないキーも削除ボタンで消せます。
+- クリップボードへの書き込みは「コピー」を押したときだけです。挿入に失敗した場合も下書きは残ります。
 
 ## ライセンス
 

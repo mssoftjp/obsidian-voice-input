@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 
 import fs from 'fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import esbuild from 'esbuild';
+import { buildOptions } from '../esbuild.config.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,6 +15,7 @@ const rootDir = path.join(__dirname, '..');
 const buildLatestDir = path.join(rootDir, 'build', 'latest');
 const buildLatestMainPath = path.join(buildLatestDir, 'main.js');
 const buildLatestManifestPath = path.join(buildLatestDir, 'manifest.json');
+const buildLatestStylesPath = path.join(buildLatestDir, 'styles.css');
 
 function fail(message) {
     console.error(`ERROR: ${message}`);
@@ -18,7 +23,7 @@ function fail(message) {
 }
 
 function ensureFileExists(filePath) {
-    if (!fs.existsSync(filePath)) {
+    if (!fs.existsSync(filePath) || !fs.lstatSync(filePath).isFile() || !fs.statSync(filePath).size) {
         fail(`Missing file: ${path.relative(rootDir, filePath)}`);
     }
 }
@@ -37,20 +42,52 @@ if (!fs.existsSync(buildLatestDir)) {
 
 ensureFileExists(buildLatestMainPath);
 ensureFileExists(buildLatestManifestPath);
+ensureFileExists(buildLatestStylesPath);
+
+for (const [output, source] of [
+    [buildLatestManifestPath, 'manifest.json'],
+    [buildLatestStylesPath, 'src/styles/voice-input.css']
+]) {
+    if (!fs.readFileSync(output).equals(fs.readFileSync(path.join(rootDir, source)))) {
+        fail(`Stale or modified output for ${source}.`);
+    }
+}
 
 const mainStat = fs.statSync(buildLatestMainPath);
 if (!mainStat.isFile() || mainStat.size < 10_000) {
     fail(`build/latest/main.js looks too small (${mainStat.size} bytes).`);
 }
 
-try {
-    JSON.parse(fs.readFileSync(buildLatestManifestPath, 'utf8'));
-} catch (error) {
-    fail(`build/latest/manifest.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+const readJson = name => JSON.parse(fs.readFileSync(path.join(rootDir, name), 'utf8'));
+const manifest = readJson('manifest.json');
+const pkg = readJson('package.json');
+const lock = readJson('package-lock.json');
+const versions = readJson('versions.json');
+if (manifest.id !== 'voice-input' || manifest.name !== 'Voice Input' || manifest.isDesktopOnly !== true ||
+    !/^\d+\.\d+\.\d+$/u.test(manifest.version) || !/^\d+\.\d+\.\d+$/u.test(manifest.minAppVersion) ||
+    versions[manifest.version] !== manifest.minAppVersion ||
+    [pkg, lock, lock.packages?.['']].some(item => item?.version !== manifest.version || item.name !== manifest.id)) {
+    fail('Plugin identity, platform or compatibility metadata does not match.');
 }
 
 const mainJs = fs.readFileSync(buildLatestMainPath, 'utf8');
+if (!mainJs.includes(fs.readFileSync(path.join(rootDir, 'LICENSE'), 'utf8').trim())) {
+    fail('Missing plugin license notice.');
+}
+const fvadPackage = path.join(rootDir, 'node_modules', '@echogarden', 'fvad-wasm');
+const binary = fs.readFileSync(path.join(fvadPackage, 'fvad.wasm'));
+const license = fs.readFileSync(path.join(fvadPackage, 'LICENSE'), 'utf8').trim();
+const notices = fs.readFileSync(path.join(rootDir, 'THIRD_PARTY_LICENSES.md'), 'utf8');
+if (!notices.includes(license)) fail('Third-party notices must match the bundled detector license.');
+if (!mainJs.includes(binary.toString('base64')) || !mainJs.includes(license)) {
+    fail('The bundle must include the WebRTC VAD binary and its license notice.');
+}
+for (const name of ['fvad.wasm', 'fvad.js', 'main.js.map']) {
+    if (fs.existsSync(path.join(buildLatestDir, name))) fail('Unexpected standalone asset: ' + name);
+}
+
 const forbidden = [
+    { name: 'source map', regex: /sourceMappingURL=/u },
     { name: 'innerHTML', regex: /\binnerHTML\b/u },
     { name: 'outerHTML', regex: /\bouterHTML\b/u },
     { name: 'insertAdjacentHTML', regex: /\binsertAdjacentHTML\b/u },
@@ -82,4 +119,38 @@ if (failures.length > 0) {
     process.exit(1);
 }
 
-console.log('OK: build/latest artifacts passed sanity checks.');
+// Exercise the real detector under the same CommonJS transform without an
+// Obsidian runtime, microphone, external WASM file or mocked audio library.
+const scratch = fs.mkdtempSync(path.join(tmpdir(), 'voice-input-check-'));
+try {
+    const outfile = path.join(scratch, 'vad.cjs');
+    await esbuild.build({
+        ...buildOptions,
+        logLevel: 'warning',
+        entryPoints: [],
+        stdin: {
+            resolveDir: rootDir,
+            contents: `
+                export { VADProcessor } from './src/core/audio/VADProcessor';
+                import { serviceLocator, ServiceKeys } from './src/services/ServiceLocator';
+                import { getLogger } from './src/utils/Logger';
+                serviceLocator.register(ServiceKeys.LOGGER_FACTORY, getLogger);
+            `
+        },
+        outfile
+    });
+    const { VADProcessor } = createRequire(import.meta.url)(outfile);
+    const vad = new VADProcessor();
+    try {
+        await vad.initialize();
+        if (vad.process(new Float32Array(480), 16000, 500) !== null) {
+            throw new Error('Unexpected voice activity on the first silent frame.');
+        }
+    } finally {
+        vad.dispose();
+    }
+} finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+}
+
+console.log('OK: build/latest artifacts and bundled VAD passed sanity checks.');

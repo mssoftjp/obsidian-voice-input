@@ -1,15 +1,16 @@
 import { UI_CONSTANTS } from '../config';
-import { Notice, Setting, ToggleComponent, DropdownComponent, setIcon } from 'obsidian';
+import { Notice, ToggleComponent, setIcon } from 'obsidian';
 import type { VoiceInputView } from './VoiceInputView';
 import type VoiceInputPlugin from '../plugin';
 import { getI18n } from '../services';
-import type { I18nService } from '../interfaces';
+import type { TranscriptOption, I18nService } from '../interfaces';
 import { hasInternalSettingAPI } from '../types';
 
 /**
  * Handles UI creation and management for the Voice Input View
  */
 export class VoiceInputViewUI {
+    private static nextLabelId = 0;
     private view: VoiceInputView;
     private i18n: I18nService;
 
@@ -18,34 +19,24 @@ export class VoiceInputViewUI {
     textArea: HTMLTextAreaElement;
     recordButton: HTMLButtonElement;
     cancelButton: HTMLButtonElement;
-    formatButton: HTMLButtonElement;
-    contextCorrectionButton: HTMLButtonElement;
-    cleanupButton: HTMLButtonElement;
     clipboardButton: HTMLButtonElement;
-    insertButton: HTMLButtonElement;
     insertAtCursorButton: HTMLButtonElement;
     appendButton: HTMLButtonElement;
     clearButton: HTMLButtonElement;
     statusEl: HTMLElement;
     visualizerContainer: HTMLElement;
-    settingsContainer: HTMLElement;
     firstRowContainer: HTMLElement;
     secondRowContainer: HTMLElement;
 
-    // Settings controls
-    correctionToggle: ToggleComponent | null = null;
-    transcriptionModelDropdown: DropdownComponent | null = null;
+    private lineBreakToggle: ToggleComponent;
+    private correctionToggle: ToggleComponent;
+    private recovery: HTMLElement;
+    private recoveryState = '';
+    private recoveryJob?: object;
+    private pressTimer?: number;
+    private events = new AbortController();
 
-    // Event handlers
-    private clickHandler: ((e: MouseEvent) => void) | null = null;
-    private mouseDownHandler: ((e: MouseEvent) => void) | null = null;
-    private mouseUpHandler: (() => void) | null = null;
-    private mouseLeaveHandler: (() => void) | null = null;
-    private touchStartHandler: ((e: TouchEvent) => void) | null = null;
-    private touchEndHandler: ((e: TouchEvent) => void) | null = null;
-    private textChangeHandler: ((e: Event) => void) | null = null;
-
-    constructor(view: VoiceInputView, plugin: VoiceInputPlugin, container: HTMLElement) {
+    constructor(view: VoiceInputView, container: HTMLElement) {
         this.view = view;
         this.container = container;
         this.i18n = getI18n();
@@ -59,17 +50,34 @@ export class VoiceInputViewUI {
         return this.view.app;
     }
 
-    /**
-	 * Create all UI elements
-	 */
-    createUI() {
-        // Title bar with settings button
-        const titleBar = this.container.createDiv('voice-input-title-bar');
-        const titleEl = titleBar.createEl('h3', { text: this.i18n.t('ui.titles.main') });
-        titleEl.addClass('voice-input-title');
+    private createQuickToggle(
+        parent: HTMLElement,
+        labelKey: 'lineBreak' | 'dictionaryCorrection',
+        key: TranscriptOption
+    ): ToggleComponent {
+        const group = parent.createDiv('voice-input-quick-toggle');
+        const label = group.createSpan({
+            cls: 'voice-input-toggle-label', text: this.i18n.t('ui.settings.' + labelKey)
+        });
+        label.id = 'voice-input-toggle-label-' + ++VoiceInputViewUI.nextLabelId;
+        const toggle = new ToggleComponent(group)
+            .setTooltip(this.i18n.t('ui.settings.' + labelKey + 'Desc'))
+            .setValue(this.plugin.settings[key])
+            .onChange(value => this.plugin.setTranscriptOption(key, value));
+        // Obsidian uses aria-label on the wrapper for the tooltip.
+        toggle.toggleEl.setAttribute('aria-labelledby', label.id);
+        toggle.toggleEl.querySelector('input')?.setAttribute('aria-labelledby', label.id);
+        return toggle;
+    }
 
-        // Settings gear button
-        const settingsButton = titleBar.createEl('button', {
+    createUI() {
+        const titleBar = this.container.createDiv('voice-input-title-bar');
+        titleBar.createEl('h3', { cls: 'voice-input-title', text: this.i18n.t('ui.titles.main') });
+        const controls = titleBar.createDiv('voice-input-title-controls');
+        this.lineBreakToggle = this.createQuickToggle(controls, 'lineBreak', 'lineBreakBetweenRecordings');
+        this.correctionToggle = this.createQuickToggle(controls, 'dictionaryCorrection', 'enableTranscriptionCorrection');
+
+        const settingsButton = controls.createEl('button', {
             cls: 'voice-input-settings-button'
         });
         setIcon(settingsButton, 'settings');
@@ -80,23 +88,21 @@ export class VoiceInputViewUI {
                 this.app.setting.open();
                 this.app.setting.openTabById(this.plugin.manifest.id);
             } else {
-                new Notice('Settings panel is not available');
+                new Notice(this.i18n.t('session.settingsUnavailable'));
             }
-        });
-
-        // Settings panel
-        this.settingsContainer = this.container.createDiv('voice-input-settings-panel');
-        this.createSettingsPanel();
+        }, { signal: this.events.signal });
 
         // Visualizer container
         this.visualizerContainer = this.container.createDiv('voice-input-visualizer');
 
         // Status display container (between visualizer and text area)
         const statusContainer = this.container.createDiv('voice-input-status-container');
-        this.statusEl = statusContainer.createEl('div', {
+        this.statusEl = statusContainer.createDiv({
             text: this.i18n.t('status.idle'),
             cls: 'voice-input-status-text'
         });
+
+        this.recovery = this.container.createDiv('voice-input-recovery');
 
         // Text area
         const textContainer = this.container.createDiv('voice-input-text-container');
@@ -106,16 +112,18 @@ export class VoiceInputViewUI {
         });
 
         // Setup auto-save on text changes
-        this.setupTextChangeListener();
+        this.textArea.addEventListener('input', () => this.view.onTextChanged(), { signal: this.events.signal });
+        this.textArea.addEventListener('blur', () => {
+            void this.plugin.session.draft.flush();
+        }, { signal: this.events.signal });
 
-        // First row buttons (コピー、クリア)
         this.firstRowContainer = this.container.createDiv('voice-input-button-group voice-input-action-buttons');
 
         // Copy button
         this.clipboardButton = this.firstRowContainer.createEl('button', {
             cls: 'voice-input-button'
         });
-        this.clipboardButton.createEl('span', {
+        this.clipboardButton.createSpan({
             cls: 'voice-input-button-text',
             text: this.i18n.t('ui.buttons.copy')
         });
@@ -128,7 +136,7 @@ export class VoiceInputViewUI {
         this.clearButton = this.firstRowContainer.createEl('button', {
             cls: 'voice-input-button'
         });
-        this.clearButton.createEl('span', {
+        this.clearButton.createSpan({
             cls: 'voice-input-button-text',
             text: this.i18n.t('ui.buttons.clear')
         });
@@ -137,14 +145,13 @@ export class VoiceInputViewUI {
             this.view.actions.clearText();
         });
 
-        // Second row buttons (カーソル位置に挿入、末尾に挿入)
         this.secondRowContainer = this.container.createDiv('voice-input-button-group voice-input-action-buttons');
 
         // Insert at cursor button
         this.insertAtCursorButton = this.secondRowContainer.createEl('button', {
             cls: 'voice-input-button'
         });
-        this.insertAtCursorButton.createEl('span', {
+        this.insertAtCursorButton.createSpan({
             cls: 'voice-input-button-text',
             text: this.i18n.t('ui.buttons.insertAtCursor')
         });
@@ -157,7 +164,7 @@ export class VoiceInputViewUI {
         this.appendButton = this.secondRowContainer.createEl('button', {
             cls: 'voice-input-button'
         });
-        this.appendButton.createEl('span', {
+        this.appendButton.createSpan({
             cls: 'voice-input-button-text',
             text: this.i18n.t('ui.buttons.append')
         });
@@ -165,12 +172,6 @@ export class VoiceInputViewUI {
         this.appendButton.addEventListener('click', () => {
             this.runAction(() => this.view.actions.appendToNote(), 'Failed to append text to note');
         });
-
-        // Keep the old insertButton for backward compatibility (set to hidden)
-        /**
-         * @deprecated Use insertAtCursorButton instead. This is kept for backward compatibility and refers to the same element.
-         */
-        this.insertButton = this.insertAtCursorButton;
 
         // Cancel button (hidden initially, replaces entire first row when recording)
         this.cancelButton = this.container.createEl('button', {
@@ -193,166 +194,118 @@ export class VoiceInputViewUI {
         // Add both click and push-to-talk functionality
         this.setupRecordButtonHandlers();
 
-        // Legacy buttons (hidden)
-        this.formatButton = activeDocument.createElement('button');
-        this.formatButton.classList.add('voice-input-hidden');
-
-        this.contextCorrectionButton = activeDocument.createElement('button');
-        this.contextCorrectionButton.classList.add('voice-input-hidden');
-
-        this.cleanupButton = activeDocument.createElement('button');
-        this.cleanupButton.classList.add('voice-input-hidden');
-    }
-
-    /**
-	 * Create settings panel with quick controls
-	 */
-    private createSettingsPanel() {
-        // Transcription model dropdown
-        new Setting(this.settingsContainer)
-            .setName(this.i18n.t('ui.settings.transcriptionModel'))
-            .setClass('voice-input-inline-setting')
-            .addDropdown(dropdown => {
-                this.transcriptionModelDropdown = dropdown;
-                dropdown
-                    .addOption('gpt-4o-transcribe', this.i18n.t('ui.options.modelFull'))
-                    .addOption('gpt-4o-mini-transcribe', this.i18n.t('ui.options.modelMini'))
-                    .setValue(this.plugin.settings.transcriptionModel)
-                    .onChange((value) => {
-                        this.plugin.settings.transcriptionModel = value as 'gpt-4o-transcribe' | 'gpt-4o-mini-transcribe';
-                        void this.plugin.saveSettings()
-                            .then(() => {
-                                this.view.actions.updateTranscriptionService();
-                            })
-                            .catch((error) => {
-                                console.error('Failed to update transcription model', error);
-                            });
-                    });
-            });
-
-        // AI Post-processing section
-        new Setting(this.settingsContainer)
-            .setName(this.i18n.t('ui.settings.aiPostProcessing'))
-            .setClass('voice-input-inline-setting')
-            .addToggle(toggle => {
-                this.correctionToggle = toggle;
-                toggle
-                    .setValue(this.plugin.settings.enableTranscriptionCorrection)
-                    .onChange((value) => {
-                        this.plugin.settings.enableTranscriptionCorrection = value;
-                        void this.plugin.saveSettings()
-                            .then(() => {
-                                this.view.actions.updateTranscriptionService();
-                            })
-                            .catch((error) => {
-                                console.error('Failed to toggle transcription correction', error);
-                            });
-                    });
-            });
     }
 
     /**
 	 * Setup record button event handlers for both click and push-to-talk
 	 */
-    private setupRecordButtonHandlers() {
-        let longPressTimer: number | null = null;
-        let isPushToTalk = false;
-        // let pressStartTime = 0;
-
-        // Create event handlers
-        this.clickHandler = (_e) => {
-            // If this was part of a push-to-talk gesture, ignore it
-            if (isPushToTalk || longPressTimer) {
-                // Don't reset isPushToTalk here - let the timeout handle it
+    private setupRecordButtonHandlers(): void {
+        const button = this.recordButton;
+        const { signal } = this.events;
+        let pointer: number | undefined;
+        let held = false;
+        let stopping: object | undefined;
+        let suppressClick = false;
+        button.addEventListener('pointerdown', event => {
+            if (event.button !== 0 || pointer !== undefined) return;
+            suppressClick = false;
+            stopping = this.view.actions.recordingId;
+            if (stopping) return;
+            pointer = event.pointerId;
+            try {
+                button.setPointerCapture(pointer);
+            } catch {
+                // Standard click activation still works without pointer capture.
+                pointer = undefined;
                 return;
             }
-
-            this.runAction(() => this.view.actions.toggleRecording(), 'Failed to toggle recording');
-        };
-
-        // Push-to-talk functionality with delayed start
-        const startLongPress = () => {
-            // pressStartTime = Date.now();
-
-            // Start a timer to begin recording after threshold
-            longPressTimer = window.setTimeout(() => {
-                isPushToTalk = true;
-                longPressTimer = null;
-
-                if (!this.view.actions.audioRecorder || !this.view.actions.audioRecorder.isActive()) {
-                    this.recordButton.setText(this.i18n.t('ui.buttons.recordPushToTalk'));
-                    this.view.actions.recordingState.isPushToTalkMode = true;
-                    this.view.actions.startRecording().catch((error) => {
-                        const errorMessage = error instanceof Error ? error.message : String(error);
-                        new Notice(this.i18n.t('error.audio.recordingFailed') + ': ' + errorMessage);
-                    });
-                }
+            this.pressTimer = window.setTimeout(() => {
+                held = true;
+                suppressClick = true;
+                this.runAction(() => this.view.actions.startRecording(true), 'Failed to start recording');
             }, UI_CONSTANTS.PUSH_TO_TALK_THRESHOLD);
+        }, { signal });
+        const release = (cancel: boolean): void => {
+            if (pointer === undefined) return;
+            pointer = undefined;
+            window.clearTimeout(this.pressTimer);
+            if (cancel) suppressClick = true;
+            if (!held) return;
+            held = false;
+            this.runAction(() => this.view.actions.stopRecording(cancel ? 'hold' : 'manual'), 'Failed to stop recording');
         };
-
-        const endLongPress = () => {
-            // const pressDuration = Date.now() - pressStartTime;
-
-            // Cancel timer if still running (short press)
-            if (longPressTimer) {
-                window.clearTimeout(longPressTimer);
-                longPressTimer = null;
+        const outside = (event: PointerEvent): boolean => {
+            const rect = button.getBoundingClientRect();
+            return event.clientX < rect.left || event.clientX >= rect.right ||
+                event.clientY < rect.top || event.clientY >= rect.bottom;
+        };
+        button.addEventListener('pointermove', event => {
+            if (!held && event.pointerId === pointer && outside(event)) release(true);
+        }, { signal });
+        button.addEventListener('pointerup', event => {
+            if (event.pointerId === pointer) release(!held && outside(event));
+        }, { signal });
+        for (const type of ['pointercancel', 'lostpointercapture'] as const) {
+            button.addEventListener(type, event => {
+                if (event.pointerId === pointer) release(true);
+            }, { signal });
+        }
+        button.ownerDocument.defaultView?.addEventListener('blur', () => release(true), { signal });
+        button.addEventListener('click', event => {
+            if (event.detail !== 0 && stopping) {
+                const sameCapture = stopping === this.view.actions.recordingId;
+                stopping = undefined;
+                if (sameCapture) this.runAction(() => this.view.actions.stopRecording(), 'Failed to stop recording');
                 return;
             }
-
-            // If push-to-talk was active, stop recording
-            if (isPushToTalk && this.view.actions.audioRecorder && this.view.actions.audioRecorder.isActive()) {
-                this.view.actions.recordingState.isPushToTalkMode = false;
-                void this.view.actions.stopRecording().catch((error) => {
-                    console.error('Failed to stop recording after push-to-talk', error);
-                });
-                // Keep isPushToTalk true to prevent click handler
-                window.setTimeout(() => {
-                    isPushToTalk = false;
-                }, UI_CONSTANTS.PUSH_TO_TALK_RESET_DELAY);
+            if (suppressClick && event.detail !== 0) {
+                suppressClick = false;
+                return;
             }
-        };
-
-        // Create mouse/touch event handlers
-        this.mouseDownHandler = (e) => {
-            e.preventDefault();
-            startLongPress();
-        };
-
-        this.mouseUpHandler = () => {
-            endLongPress();
-        };
-
-        this.mouseLeaveHandler = () => {
-            endLongPress();
-        };
-
-        this.touchStartHandler = (e) => {
-            e.preventDefault();
-            startLongPress();
-        };
-
-        this.touchEndHandler = (e) => {
-            e.preventDefault();
-            endLongPress();
-        };
-
-        // Add event listeners
-        this.recordButton.addEventListener('click', this.clickHandler);
-        this.recordButton.addEventListener('mousedown', this.mouseDownHandler);
-        this.recordButton.addEventListener('mouseup', this.mouseUpHandler);
-        this.recordButton.addEventListener('mouseleave', this.mouseLeaveHandler);
-        this.recordButton.addEventListener('touchstart', this.touchStartHandler);
-        this.recordButton.addEventListener('touchend', this.touchEndHandler);
+            this.runAction(() => this.view.actions.toggleRecording(), 'Failed to toggle recording');
+        }, { signal });
     }
 
-    /**
-	 * Enable/disable action buttons
-	 */
+    renderRecovery(): void {
+        const session = this.plugin.session;
+        const draft = session.draft;
+        const job = session.pending;
+        // A blur-triggered draft save must not replace the button under the pointer.
+        const state = [draft.state, draft.saveFailed, job?.hold, job?.error].join('/');
+        if (this.recoveryState === state && this.recoveryJob === job) return;
+        this.recoveryState = state;
+        this.recoveryJob = job;
+        const panel = this.recovery;
+        panel.empty();
+        const message = (key: string): void => { panel.createDiv({ text: this.i18n.t(key) }); };
+        const action = (key: string, callback: () => void): void => {
+            panel.createEl('button', { text: this.i18n.t(key) }).onclick = callback;
+        };
+        if (draft.state === 'legacy') {
+            message('session.legacy');
+            action('session.restore', () => { void draft.resolveLegacy(true); });
+            action('session.discard', () => { void draft.resolveLegacy(false); });
+        } else if (draft.state === 'clearFailed') {
+            message('session.clearFailed');
+            action('session.retry', () => { void draft.resolveLegacy(false); });
+            action('session.restore', () => { void draft.resolveLegacy(true); });
+        } else if (draft.state === 'unavailable') {
+            message('session.readError');
+            action('session.retry', () => { void draft.load(); });
+        } else if (draft.saveFailed) {
+            message('session.writeError');
+            action('session.retry', () => { void draft.flush(); });
+        }
+        if (job) {
+            if (job.error) message(job.error);
+            message('session.' + job.hold);
+            action(job.hold === 'failed' ? 'session.retry' : 'session.send', () => session.resolve(job, true));
+            action('session.discard', () => session.resolve(job, false));
+        }
+    }
+
     setButtonsEnabled(enabled: boolean) {
-        this.cleanupButton.disabled = !enabled;
         this.clipboardButton.disabled = !enabled;
-        this.insertButton.disabled = !enabled;
         this.insertAtCursorButton.disabled = !enabled;
         this.appendButton.disabled = !enabled;
         this.clearButton.disabled = !enabled;
@@ -385,48 +338,11 @@ export class VoiceInputViewUI {
         }
     }
 
-    /**
-	 * Update settings UI components to reflect current settings
-	 */
     updateSettingsUI() {
-        // Update correction toggle
-        const correctionToggle = this.correctionToggle;
-        if (correctionToggle) {
-            correctionToggle.setValue(this.plugin.settings.enableTranscriptionCorrection);
-        }
-
-        // Update transcription model dropdown
-        const transcriptionModelDropdown = this.transcriptionModelDropdown;
-        if (transcriptionModelDropdown) {
-            transcriptionModelDropdown.setValue(this.plugin.settings.transcriptionModel);
-        }
-
-        // (no additional post-processing UI elements to update)
+        this.lineBreakToggle.setValue(this.plugin.settings.lineBreakBetweenRecordings);
+        this.correctionToggle.setValue(this.plugin.settings.enableTranscriptionCorrection);
     }
 
-    /**
-	 * Setup text change listener for auto-save
-	 */
-    private setupTextChangeListener() {
-        if (!this.textArea) {
-            return;
-        }
-
-        // Create the text change handler
-        this.textChangeHandler = () => {
-            // Trigger auto-save through the view
-            this.view.onTextChanged();
-        };
-
-        // Listen to multiple events that indicate text changes
-        this.textArea.addEventListener('input', this.textChangeHandler);
-        this.textArea.addEventListener('paste', this.textChangeHandler);
-        this.textArea.addEventListener('cut', this.textChangeHandler);
-    }
-
-    /**
-	 * Helper to safely run async view actions without unhandled rejections
-	 */
     private runAction(task: () => Promise<void>, context: string): void {
         void task().catch((error) => {
             console.error(context, error);
@@ -437,42 +353,7 @@ export class VoiceInputViewUI {
 	 * Clean up resources
 	 */
     destroy() {
-        // Remove text change listener
-        if (this.textArea && this.textChangeHandler) {
-            this.textArea.removeEventListener('input', this.textChangeHandler);
-            this.textArea.removeEventListener('paste', this.textChangeHandler);
-            this.textArea.removeEventListener('cut', this.textChangeHandler);
-        }
-
-        // Remove event listeners
-        if (this.recordButton) {
-            if (this.clickHandler) {
-                this.recordButton.removeEventListener('click', this.clickHandler);
-            }
-            if (this.mouseDownHandler) {
-                this.recordButton.removeEventListener('mousedown', this.mouseDownHandler);
-            }
-            if (this.mouseUpHandler) {
-                this.recordButton.removeEventListener('mouseup', this.mouseUpHandler);
-            }
-            if (this.mouseLeaveHandler) {
-                this.recordButton.removeEventListener('mouseleave', this.mouseLeaveHandler);
-            }
-            if (this.touchStartHandler) {
-                this.recordButton.removeEventListener('touchstart', this.touchStartHandler);
-            }
-            if (this.touchEndHandler) {
-                this.recordButton.removeEventListener('touchend', this.touchEndHandler);
-            }
-        }
-
-        // Clear references
-        this.clickHandler = null;
-        this.mouseDownHandler = null;
-        this.mouseUpHandler = null;
-        this.mouseLeaveHandler = null;
-        this.touchStartHandler = null;
-        this.touchEndHandler = null;
-        this.textChangeHandler = null;
+        window.clearTimeout(this.pressTimer);
+        this.events.abort();
     }
 }

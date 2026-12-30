@@ -8,6 +8,7 @@ const FIXED_KEY = 'voice-input-obsidian-2025';
 
 interface ElectronSafeStorage {
     isEncryptionAvailable(): boolean;
+    getSelectedStorageBackend?(): string;
     encryptString(plainText: string): Buffer;
     decryptString(encrypted: Buffer): string;
 }
@@ -56,17 +57,14 @@ export class SafeStorageService {
     private static safeStorage: ElectronSafeStorage | null = null;
     private static logger: Logger = getLogger('SafeStorageService');
 
-    /** safeStorageの遅延初期化 */
     private static getSafeStorage() {
         if (!this.safeStorage) {
             try {
-                // モバイル環境チェック
                 if (Platform.isMobileApp) {
                     this.logger.debug('Running on mobile, safeStorage not available');
                     return null;
                 }
 
-                // Obsidianのelectron環境からsafeStorageを取得
                 this.logger.debug('Checking for Electron environment');
                 this.logger.debug(`window.require exists: ${String('require' in window)}`);
                 this.logger.debug(`window.require is function: ${String(typeof (window as ElectronWindow).require === 'function')}`);
@@ -92,7 +90,6 @@ export class SafeStorageService {
         return this.safeStorage;
     }
 
-    /** 暗号化して保存用文字列へ変換 */
     static encryptForStore(apiKey: string): string {
         if (!apiKey) {
             return '';
@@ -104,29 +101,17 @@ export class SafeStorageService {
             return '';
         }
 
-        this.logger.debug('Encrypting API key for storage');
-
-        const safeStorage = this.getSafeStorage();
-        if (safeStorage?.isEncryptionAvailable?.()) {
-            try {
-                const buf = safeStorage.encryptString(trimmedKey);
-                const encrypted = PREFIX + buf.toString('base64');
-                this.logger.debug('API key encrypted using SafeStorage');
-                return encrypted;
-            } catch (e) {
-                this.logger.warn('SafeStorage encryption failed, using fallback', { error: e instanceof Error ? e.message : String(e) });
+        const storage = this.getSafeStorage();
+        try {
+            if (storage?.isEncryptionAvailable() && storage.getSelectedStorageBackend?.() !== 'basic_text') {
+                return PREFIX + storage.encryptString(trimmedKey).toString('base64');
             }
-        } else {
-            this.logger.debug('SafeStorage not available, using XOR fallback');
+        } catch {
+            this.logger.warn('OS encryption unavailable');
         }
-        // フォールバック
-        const encrypted = this.xorEncrypt(trimmedKey, FIXED_KEY);
-        const result = LEGACY_XOR + encrypted;
-        this.logger.debug('API key encrypted using XOR fallback');
-        return result;
+        return '';
     }
 
-    /** 保存文字列 -> 平文 API キー */
     static decryptFromStore(stored: string): string {
         if (!stored) {
             return '';
@@ -134,7 +119,6 @@ export class SafeStorageService {
 
         this.logger.debug('Decrypting stored API key');
 
-        // 新方式
         if (stored.startsWith(PREFIX)) {
             const safeStorage = this.getSafeStorage();
             if (safeStorage?.decryptString) {
@@ -162,12 +146,10 @@ export class SafeStorageService {
             }
         }
 
-        // 平文
         if (stored.startsWith(LEGACY_PLAIN)) {
             return stored.replace(LEGACY_PLAIN, '');
         }
 
-        // 平文のAPIキー（sk-で始まる）をそのまま返す（後方互換性）
         if (stored.startsWith('sk-') && stored.length > 40) {
             return stored;
         }
@@ -175,22 +157,8 @@ export class SafeStorageService {
         return '';
     }
 
-    private static encodeBinaryString(text: string): string {
-        return Buffer.from(text, 'latin1').toString('base64');
-    }
-
     private static decodeBinaryString(encoded: string): string {
         return Buffer.from(encoded, 'base64').toString('latin1');
-    }
-
-    private static xorEncrypt(text: string, key: string): string {
-        let result = '';
-        for (let i = 0; i < text.length; i++) {
-            result += String.fromCharCode(
-                text.charCodeAt(i) ^ key.charCodeAt(i % key.length)
-            );
-        }
-        return this.encodeBinaryString(result);
     }
 
     private static xorDecrypt(encoded: string, key: string): string {

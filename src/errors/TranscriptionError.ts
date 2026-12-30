@@ -12,6 +12,8 @@ export enum TranscriptionErrorType {
     TRANSCRIPTION_FAILED = 'TRANSCRIPTION_FAILED',
     AUDIO_PROCESSING_ERROR = 'AUDIO_PROCESSING_ERROR',
     SERVICE_NOT_INITIALIZED = 'SERVICE_NOT_INITIALIZED',
+    RATE_LIMITED = 'RATE_LIMITED',
+    FORBIDDEN = 'FORBIDDEN',
     API_ERROR = 'API_ERROR'
 }
 
@@ -42,6 +44,10 @@ export class TranscriptionError extends Error {
             return this.message;
         }
 
+        return i18n.t(this.getMessageKey());
+    }
+
+    getMessageKey(): string {
         const errorTypeToI18nKey: Record<TranscriptionErrorType, string> = {
             [TranscriptionErrorType.PERMISSION_DENIED]: 'error.audio.micPermission',
             [TranscriptionErrorType.NETWORK_ERROR]: 'error.general.network',
@@ -53,10 +59,11 @@ export class TranscriptionError extends Error {
             [TranscriptionErrorType.TRANSCRIPTION_FAILED]: 'error.transcription.failed',
             [TranscriptionErrorType.AUDIO_PROCESSING_ERROR]: 'error.audio.audioContextFailed',
             [TranscriptionErrorType.SERVICE_NOT_INITIALIZED]: 'error.transcription.serviceInitFailed',
+            [TranscriptionErrorType.RATE_LIMITED]: 'error.api.rateLimited',
+            [TranscriptionErrorType.FORBIDDEN]: 'session.forbidden',
             [TranscriptionErrorType.API_ERROR]: 'error.api.connectionFailed'
         };
 
-        const i18nKey = errorTypeToI18nKey[this.type];
-        return i18nKey ? i18n.t(i18nKey) : this.message;
+        return errorTypeToI18nKey[this.type];
     }
 }
