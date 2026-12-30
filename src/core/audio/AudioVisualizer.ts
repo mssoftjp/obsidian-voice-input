@@ -16,14 +16,13 @@ export class AudioVisualizer extends Disposable {
 
     constructor(container: HTMLElement) {
         super();
-        this.canvas = activeDocument.createElement('canvas');
-        this.canvas.className = 'voice-input-audio-visualizer-canvas';
+        this.canvas = container.createEl('canvas', { cls: 'voice-input-audio-visualizer-canvas' });
         this.canvas.width = 200;
         this.canvas.height = 56;
-        container.appendChild(this.canvas);
 
         const context = this.canvas.getContext('2d');
         if (!context) {
+            this.canvas.remove();
             throw new Error('Failed to get canvas context');
         }
         this.ctx = context;
@@ -197,9 +196,7 @@ export class AudioVisualizer extends Disposable {
 
     protected onDispose(): void {
         this.stop();
-        if (this.canvas.parentNode) {
-            this.canvas.parentNode.removeChild(this.canvas);
-        }
+        this.canvas.remove();
     }
 
     /** @deprecated Use dispose() instead. */
@@ -209,9 +206,9 @@ export class AudioVisualizer extends Disposable {
 }
 
 export class SimpleAudioLevelIndicator extends Disposable {
-    private container: HTMLElement;
-    private levelBar: HTMLElement;
-    private vadIndicator: HTMLElement;
+    private readonly wrapper: HTMLElement;
+    private readonly levelBar: HTMLElement;
+    private readonly vadIndicator: HTMLElement;
     private analyser: AnalyserNode | null = null;
     private dataArray: Uint8Array | null = null;
     private animationId: number | null = null;
@@ -219,30 +216,10 @@ export class SimpleAudioLevelIndicator extends Disposable {
 
     constructor(container: HTMLElement) {
         super();
-        this.container = container;
-        this.createUI();
-    }
-
-    private createUI(): void {
-        const wrapper = activeDocument.createElement('div');
-        wrapper.className = 'voice-input-audio-level-indicator';
-
-        // Level bar
-        const levelContainer = activeDocument.createElement('div');
-        levelContainer.className = 'voice-input-audio-level-container';
-
-        this.levelBar = activeDocument.createElement('div');
-        this.levelBar.className = 'voice-input-audio-level-bar';
-
-        levelContainer.appendChild(this.levelBar);
-
-        // VAD indicator
-        this.vadIndicator = activeDocument.createElement('div');
-        this.vadIndicator.className = 'voice-input-audio-vad-indicator';
-
-        wrapper.appendChild(levelContainer);
-        wrapper.appendChild(this.vadIndicator);
-        this.container.appendChild(wrapper);
+        this.wrapper = container.createDiv('voice-input-audio-level-indicator');
+        const levelContainer = this.wrapper.createDiv('voice-input-audio-level-container');
+        this.levelBar = levelContainer.createDiv('voice-input-audio-level-bar');
+        this.vadIndicator = this.wrapper.createDiv('voice-input-audio-vad-indicator');
     }
 
     connect(analyser: AnalyserNode): void {
@@ -304,7 +281,7 @@ export class SimpleAudioLevelIndicator extends Disposable {
 
     protected onDispose(): void {
         this.stop();
-        this.container.empty();
+        this.wrapper.remove();
     }
 
     destroy(): void {

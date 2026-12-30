@@ -103,6 +103,10 @@ export class VoiceInputSettingTab extends PluginSettingTab {
     }
 
     display(): void {
+        this.renderLegacySettings();
+    }
+
+    private renderLegacySettings(): void {
         this.hide();
         this.containerEl.empty();
         for (const row of this.getSettingDefinitions()) {
@@ -115,7 +119,7 @@ export class VoiceInputSettingTab extends PluginSettingTab {
 
     private refreshSettings(): void {
         if (requireApiVersion('1.13.0')) this.update();
-        else this.display();
+        else this.renderLegacySettings();
     }
 
     private renderLanguage(setting: Setting): void {
@@ -301,7 +305,7 @@ export class VoiceInputSettingTab extends PluginSettingTab {
     private formatSlider(setting: Setting, slider: SliderComponent, format: (value: number) => string): () => void {
         // Obsidian 1.13+ supplies its own inline value. Older versions need a label.
         let label: HTMLElement | undefined;
-        if (typeof slider.setDisplayFormat === 'function') slider.setDisplayFormat(format);
+        if (requireApiVersion('1.13.0')) slider.setDisplayFormat(format);
         else label = setting.controlEl.createSpan({ cls: 'voice-input-setting-duration-text' });
         const update = () => {
             const text = format(slider.getValue());
@@ -338,7 +342,7 @@ export class VoiceInputSettingTab extends PluginSettingTab {
                 }));
     }
 
-    private renderDictionary(setting: Setting): void {
+    private renderDictionary(setting: Setting): () => void {
         setting.settingEl.addClass('voice-input-dictionary-setting');
         const tableContainer = setting.settingEl.createDiv('voice-input-dictionary-table-container');
         new Setting(tableContainer)
@@ -349,6 +353,8 @@ export class VoiceInputSettingTab extends PluginSettingTab {
             this.plugin.settings.customDictionary.definiteCorrections,
             false
         );
+        // The table is outside controlEl, which is the only part cleared on row reuse.
+        return () => tableContainer.remove();
     }
 
     private renderImportExport(setting: Setting): void {
@@ -580,22 +586,17 @@ export class VoiceInputSettingTab extends PluginSettingTab {
             const blob = new Blob([jsonStr], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
 
-            const a = activeDocument.createElement('a');
-            a.href = url;
-            a.download = `voice-input-dictionary-${new Date().toISOString().split('T')[0]}.json`;
-
-            // Add link to document temporarily
-            activeDocument.body.appendChild(a);
-            a.click();
-
-            // Clean up
-            window.setTimeout(() => {
-                activeDocument.body.removeChild(a);
-                URL.revokeObjectURL(url);
-            }, 100);
-
-            // Note: We cannot detect if the user cancelled the save dialog
-            // So we don't show a success message here
+            let link: HTMLAnchorElement | undefined;
+            try {
+                link = activeDocument.body.createEl('a', {
+                    attr: { href: url, download: `voice-input-dictionary-${data.exportedAt.split('T')[0]}.json` }
+                });
+                link.click();
+            } finally {
+                link?.remove();
+                // Give the download time to start before releasing the blob.
+                window.setTimeout(() => URL.revokeObjectURL(url), 100);
+            }
         } catch (error) {
             this.logger.error('Failed to export dictionary', error);
             new Notice(this.i18n.t('notification.error.dictionaryExportFailed'));
@@ -606,13 +607,14 @@ export class VoiceInputSettingTab extends PluginSettingTab {
 	 * Import dictionary from JSON
 	 */
     private importDictionary() {
-        const input = activeDocument.createElement('input');
-        input.type = 'file';
-        input.accept = '.json';
+        // Keep the detached picker in the window that opened the settings.
+        const input = activeDocument.adoptNode(createEl('input', {
+            type: 'file', attr: { accept: '.json' }
+        }));
 
-        input.onchange = (e) => {
+        input.onchange = () => {
             this.runAsync(async () => {
-                const file = (e.target as HTMLInputElement).files?.[0];
+                const file = input.files?.[0];
                 if (!file) {
                     return;
                 }

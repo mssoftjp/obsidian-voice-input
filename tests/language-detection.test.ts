@@ -213,7 +213,7 @@ async function delaySlider(modern: boolean) {
     },
     getValue: () => input.valueAsNumber,
     onChange(listener: (value: number) => void) { changed = listener; },
-    setDisplayFormat: modern ? (format: (value: number) => string) => { display = format; } : undefined
+    setDisplayFormat(format: (value: number) => string) { display = format; }
   };
   input.addEventListener('change', () => changed?.(input.valueAsNumber));
   const button = {
@@ -226,7 +226,10 @@ async function delaySlider(modern: boolean) {
     addSlider(configure: (control: typeof slider) => void) { configure(slider); return setting; },
     addExtraButton(configure: (control: typeof button) => void) { configure(button); return setting; }
   });
+  jest.mocked(requireApiVersion).mockReturnValueOnce(modern);
   row?.render(setting);
+  expect(requireApiVersion).toHaveBeenLastCalledWith('1.13.0');
+  expect(Boolean(display)).toBe(modern);
   const move = (seconds: number, commit = true) => {
     input.valueAsNumber = seconds;
     input.dispatchEvent(new Event('input'));
@@ -431,8 +434,14 @@ test('legacy and searchable settings group both sliders above dictionary correct
   jest.mocked(Setting).mockImplementation(() => ({
     setName(name: string) { names.push(name); return this; }
   }) as unknown as Setting);
+  const update = jest.fn();
+  Object.assign(tab, { update });
+  tab['refreshSettings']();
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(names).toHaveLength(0);
   jest.mocked(requireApiVersion).mockReturnValueOnce(false);
   tab['refreshSettings']();
+  expect(update).toHaveBeenCalledTimes(1);
   expect(names).toContain('ui.settings.dictionaryCorrection');
   expect(names).toContain('ui.settings.lineBreak');
   expect(names).not.toContain('ui.settings.transcriptionModel');
