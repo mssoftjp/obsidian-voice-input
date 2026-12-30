@@ -4,7 +4,7 @@
  */
 
 import { getObsidianLocale } from '../../../src/types/obsidian-internal';
-import { App, getLanguage } from 'obsidian';
+import { App, getLanguage, requireApiVersion } from 'obsidian';
 
 function localeApp(data: object): App {
     return Object.assign(new App(), data);
@@ -34,6 +34,15 @@ describe('Locale Detection', () => {
             jest.mocked(getLanguage).mockReturnValue('ko-KR');
             const app = localeApp({ vault: { config: { locale: 'ja' } } });
             expect(getObsidianLocale(app)).toBe('ko-kr');
+        });
+
+        it('skips the language API before Obsidian 1.8.7', () => {
+            jest.mocked(requireApiVersion).mockReturnValueOnce(false);
+            jest.mocked(getLanguage).mockReturnValue('en');
+            const app = localeApp({ vault: { config: { locale: 'ja' } } });
+            expect(getObsidianLocale(app)).toBe('ja');
+            expect(requireApiVersion).toHaveBeenLastCalledWith('1.8.7');
+            expect(getLanguage).not.toHaveBeenCalled();
         });
 
         it('should detect ja-JP locale from vault config', () => {

@@ -216,6 +216,7 @@ AI-INSTRUCTIONS.md
 !/tests/**/
 !/tests/setup.ts
 !/tests/language-detection.test.ts
+!/tests/obsidian-ui.test.ts
 !/tests/mocks/obsidian.ts
 !/tests/unit/core/transcription/multilingual-dictionary-correction.test.ts
 !/tests/unit/core/transcription/multilingual-pipeline-integration.test.ts

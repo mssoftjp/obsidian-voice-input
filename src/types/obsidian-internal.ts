@@ -3,7 +3,7 @@
  * These extend the official Obsidian API types to include internal/undocumented APIs
  */
 
-import { App, Vault, getLanguage, moment } from 'obsidian';
+import { App, Vault, getLanguage, moment, requireApiVersion } from 'obsidian';
 
 /**
  * Extended App interface with internal properties
@@ -45,9 +45,11 @@ export function hasInternalSettingAPI(app: App): app is AppInternal {
  */
 export function getObsidianLocale(app: App): string {
     try {
-        const apiLocale = getLanguage?.();
-        if (apiLocale && apiLocale.trim().length > 0) {
-            return apiLocale.toLowerCase();
+        if (requireApiVersion('1.8.7')) {
+            const apiLocale = getLanguage();
+            if (apiLocale && apiLocale.trim().length > 0) {
+                return apiLocale.toLowerCase();
+            }
         }
     } catch (error) {
         // Fallback to legacy heuristics if the API call fails for any reason
