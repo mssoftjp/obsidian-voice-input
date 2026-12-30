@@ -342,7 +342,7 @@ export class VoiceInputSettingTab extends PluginSettingTab {
                 }));
     }
 
-    private renderDictionary(setting: Setting): void {
+    private renderDictionary(setting: Setting): () => void {
         setting.settingEl.addClass('voice-input-dictionary-setting');
         const tableContainer = setting.settingEl.createDiv('voice-input-dictionary-table-container');
         new Setting(tableContainer)
@@ -353,6 +353,8 @@ export class VoiceInputSettingTab extends PluginSettingTab {
             this.plugin.settings.customDictionary.definiteCorrections,
             false
         );
+        // The table is outside controlEl, which is the only part cleared on row reuse.
+        return () => tableContainer.remove();
     }
 
     private renderImportExport(setting: Setting): void {

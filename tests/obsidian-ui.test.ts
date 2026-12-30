@@ -1,9 +1,16 @@
-import { App, Notice } from 'obsidian';
+import { App, Notice, Setting } from 'obsidian';
 import { AudioVisualizer, SimpleAudioLevelIndicator } from '../src/core/audio/AudioVisualizer';
 import type VoiceInputPlugin from '../src/plugin';
 import { VoiceInputSettingTab } from '../src/settings';
 
-jest.mock('obsidian', () => ({ ...jest.requireActual('obsidian'), Notice: jest.fn() }));
+jest.mock('obsidian', () => ({
+  ...jest.requireActual('obsidian'),
+  Notice: jest.fn(),
+  Setting: class {
+    setName() { return this; }
+    setDesc() { return this; }
+  }
+}));
 jest.mock('../src/services', () => ({
   createServiceLogger: () => ({ error: jest.fn() }),
   getI18n: () => ({ t: (key: string) => key })
@@ -17,10 +24,13 @@ Object.assign(Node.prototype, {
     const el = (this.ownerDocument ?? document).createElement(tag);
     if (typeof info.cls === 'string') el.className = info.cls;
     if (info.type) el.setAttribute('type', info.type);
+    if (info.value !== undefined) el.setAttribute('value', info.value);
     for (const [key, value] of Object.entries(info.attr ?? {})) el.setAttribute(key, String(value));
     return this.appendChild(el);
   },
-  createDiv(this: Node, cls: string) { return this.createEl('div', { cls }); }
+  createDiv(this: Node, cls: string) { return this.createEl('div', { cls }); },
+  empty(this: HTMLElement) { this.replaceChildren(); },
+  addClass(this: HTMLElement, cls: string) { this.classList.add(cls); }
 });
 
 afterEach(() => {
@@ -66,6 +76,30 @@ function dictionaryTab() {
   Object.assign(tab, { update });
   return { tab, settings, saveSettings, update };
 }
+
+test('reusing a settings row after import leaves just the editable current dictionary', () => {
+  const { tab, settings, saveSettings } = dictionaryTab();
+  const row = tab.getSettingDefinitions().find(item => item.name === 'ui.settings.customDictionary');
+  const settingEl = document.createElement('div');
+  const controlEl = settingEl.createDiv('setting-item-control');
+  const setting = Object.assign(new Setting(settingEl), { settingEl, controlEl });
+  const cleanup = row?.render(setting);
+  const previous = settings.customDictionary;
+  settings.customDictionary = { definiteCorrections: [{ from: ['imported'], to: 'target' }] };
+  cleanup?.();
+  controlEl.empty();
+  const dispose = row?.render(setting);
+  expect(settingEl.querySelectorAll('.voice-input-dictionary-table')).toHaveLength(1);
+  const [input] = settingEl.querySelectorAll('input');
+  expect(input.value).toBe('imported');
+  input.value = 'edited';
+  input.dispatchEvent(new Event('change'));
+  expect(settings.customDictionary.definiteCorrections[0].from).toEqual(['edited']);
+  expect(previous.definiteCorrections[0].from).toEqual(['before']);
+  expect(saveSettings).toHaveBeenCalledTimes(1);
+  dispose?.();
+  expect(settingEl.querySelector('.voice-input-dictionary-table-container')).toBeNull();
+});
 
 test.each([false, true])('dictionary export cleans up its link and URL (click fails=%s)', fails => {
   jest.useFakeTimers();
